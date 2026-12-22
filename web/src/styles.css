@@ -1218,15 +1218,102 @@ button {
   text-align: left;
 }
 
-.user-pill-link {
-  text-decoration: none;
-  color: inherit;
-  transition: border-color 0.15s ease, background 0.15s ease;
+.profile-menu {
+  position: relative;
 }
 
-.user-pill-link:hover {
+.profile-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.profile-trigger:hover,
+.profile-trigger[aria-expanded='true'] {
   border-color: var(--accent);
+}
+
+.profile-avatar {
+  width: 34px;
+  height: 34px;
+}
+
+.profile-trigger-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--bg);
+}
+
+.profile-dropdown {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  min-width: 200px;
+  padding: 0.35rem;
+  border-radius: 12px;
   background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 30px rgba(20, 24, 22, 0.14);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+}
+
+.profile-dropdown[hidden] {
+  display: none;
+}
+
+.profile-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.55rem 0.75rem;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.profile-menu-item:hover {
+  background: var(--bg);
+}
+
+.profile-menu-item-danger {
+  color: var(--danger);
+}
+
+.profile-menu-divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0.3rem 0.25rem;
 }
 
 .account-providers {

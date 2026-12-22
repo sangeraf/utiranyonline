@@ -27,6 +27,7 @@ let currentUser: UserInfo | null = null;
 let tripsReversed = localStorage.getItem('utirany_trips_reversed') === '1';
 let daysReversed = localStorage.getItem('utirany_days_reversed') === '1';
 let isRefreshing = false;
+let cleanupProfileMenuListeners: (() => void) | null = null;
 
 function escapeHtml(text: string): string {
   return text
@@ -80,11 +81,15 @@ function parseRoute(): Route {
 }
 
 function renderShell(contentHtml: string): HTMLElement {
+  cleanupProfileMenuListeners?.();
+  cleanupProfileMenuListeners = null;
+
   const user = currentUser!;
   const initial = (user.name || user.email || '?').charAt(0).toUpperCase();
+  const pendingCount = user.isAdmin ? user.pendingRequestsCount || 0 : 0;
   const avatarHtml = user.picture
-    ? `<img class="user-avatar" src="${escapeHtml(user.picture)}" alt="" referrerpolicy="no-referrer" />`
-    : `<span class="user-avatar">${escapeHtml(initial)}</span>`;
+    ? `<img class="user-avatar profile-avatar" src="${escapeHtml(user.picture)}" alt="${escapeHtml(user.name)}" referrerpolicy="no-referrer" />`
+    : `<span class="user-avatar profile-avatar">${escapeHtml(initial)}</span>`;
 
   app.innerHTML = `
     <header class="site-header">
@@ -94,27 +99,47 @@ function renderShell(contentHtml: string): HTMLElement {
           <span>Útirány Online</span>
         </a>
         <div class="header-actions">
-          <a class="btn" href="#/hozzaszolasaim">Hozzászólásaim</a>
-          ${
-            user.isAdmin
-              ? `<a class="btn" id="admin-users-nav" href="#/admin/felhasznalok">
-                  <span>Felhasználók</span>
-                  ${
-                    (user.pendingRequestsCount || 0) > 0
-                      ? `<span class="nav-badge" id="pending-requests-badge">${user.pendingRequestsCount}</span>`
-                      : ''
-                  }
-                </a>`
-              : ''
-          }
           <button type="button" class="btn" id="refresh-btn" ${isRefreshing ? 'disabled' : ''}>
             &#8635; Frissítés
           </button>
-          <a class="user-pill user-pill-link" href="#/fiokom" title="Fiókom és értesítések">
-            ${avatarHtml}
-            <span class="user-name-text">${escapeHtml(user.name)}</span>
-          </a>
-          <button type="button" class="btn" id="logout-btn">Kilépés</button>
+          <div class="profile-menu" id="profile-menu">
+            <button
+              type="button"
+              class="profile-trigger"
+              id="profile-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              title="${escapeHtml(user.name)}"
+            >
+              ${avatarHtml}
+              ${
+                pendingCount > 0
+                  ? `<span class="profile-trigger-badge" id="profile-pending-badge">${pendingCount}</span>`
+                  : ''
+              }
+            </button>
+            <div class="profile-dropdown" id="profile-dropdown" role="menu" hidden>
+              <a class="profile-menu-item" href="#/fiokom" role="menuitem">Fiókom</a>
+              <a class="profile-menu-item" href="#/hozzaszolasaim" role="menuitem">Hozzászólásaim</a>
+              ${
+                user.isAdmin
+                  ? `<hr class="profile-menu-divider" />
+                     <a class="profile-menu-item" id="admin-users-nav" href="#/admin/felhasznalok" role="menuitem">
+                       <span>Felhasználók</span>
+                       ${
+                         pendingCount > 0
+                           ? `<span class="nav-badge" id="pending-requests-badge">${pendingCount}</span>`
+                           : ''
+                       }
+                     </a>`
+                  : ''
+              }
+              <hr class="profile-menu-divider" />
+              <button type="button" class="profile-menu-item profile-menu-item-danger" id="logout-btn" role="menuitem">
+                Kilépés
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </header>
@@ -127,7 +152,45 @@ function renderShell(contentHtml: string): HTMLElement {
     void renderCurrentRoute(true);
   });
 
+  const menuRoot = document.getElementById('profile-menu');
+  const menuBtn = document.getElementById('profile-menu-btn') as HTMLButtonElement | null;
+  const dropdown = document.getElementById('profile-dropdown') as HTMLDivElement | null;
+
+  const closeMenu = () => {
+    if (!dropdown || !menuBtn) return;
+    dropdown.hidden = true;
+    menuBtn.setAttribute('aria-expanded', 'false');
+  };
+
+  menuBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!dropdown) return;
+    const willOpen = dropdown.hidden;
+    dropdown.hidden = !willOpen;
+    menuBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  });
+
+  dropdown?.querySelectorAll('a').forEach((link) => {
+    link.addEventListener('click', () => closeMenu());
+  });
+
+  const onDocClick = (e: MouseEvent) => {
+    if (menuRoot && !menuRoot.contains(e.target as Node)) {
+      closeMenu();
+    }
+  };
+  const onDocKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') closeMenu();
+  };
+  document.addEventListener('click', onDocClick);
+  document.addEventListener('keydown', onDocKeyDown);
+  cleanupProfileMenuListeners = () => {
+    document.removeEventListener('click', onDocClick);
+    document.removeEventListener('keydown', onDocKeyDown);
+  };
+
   document.getElementById('logout-btn')?.addEventListener('click', () => {
+    closeMenu();
     clearTokens();
     currentUser = null;
     window.google?.accounts.id.disableAutoSelect();
@@ -485,20 +548,38 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
       await mountAdminUsersView(container, currentUser, (count) => {
         if (currentUser) currentUser.pendingRequestsCount = count;
         const nav = document.getElementById('admin-users-nav');
-        if (!nav) return;
-        const existingBadge = document.getElementById('pending-requests-badge');
-        if (count > 0) {
-          if (existingBadge) {
-            existingBadge.textContent = String(count);
+        if (nav) {
+          const existingBadge = document.getElementById('pending-requests-badge');
+          if (count > 0) {
+            if (existingBadge) {
+              existingBadge.textContent = String(count);
+            } else {
+              const badge = document.createElement('span');
+              badge.className = 'nav-badge';
+              badge.id = 'pending-requests-badge';
+              badge.textContent = String(count);
+              nav.appendChild(badge);
+            }
           } else {
-            const badge = document.createElement('span');
-            badge.className = 'nav-badge';
-            badge.id = 'pending-requests-badge';
-            badge.textContent = String(count);
-            nav.appendChild(badge);
+            existingBadge?.remove();
           }
-        } else {
-          existingBadge?.remove();
+        }
+        const triggerBtn = document.getElementById('profile-menu-btn');
+        if (triggerBtn) {
+          const triggerBadge = document.getElementById('profile-pending-badge');
+          if (count > 0) {
+            if (triggerBadge) {
+              triggerBadge.textContent = String(count);
+            } else {
+              const badge = document.createElement('span');
+              badge.className = 'profile-trigger-badge';
+              badge.id = 'profile-pending-badge';
+              badge.textContent = String(count);
+              triggerBtn.appendChild(badge);
+            }
+          } else {
+            triggerBadge?.remove();
+          }
         }
       });
     } else if (route.name === 'myComments') {
