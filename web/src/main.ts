@@ -8,15 +8,18 @@ import {
   fetchTripDetail,
   fetchTrips,
   getSessionToken,
+  loginWithFacebookToken,
   loginWithGoogleCredential,
   mediaUrl,
   submitAccessRequest,
 } from './api';
 import { Lightbox } from './components/lightbox';
+import { mountAccountView } from './components/accountView';
 import { mountAdminUsersView } from './components/adminUsersView';
 import { mountMyCommentsView } from './components/myCommentsView';
 import { mountDaySocial } from './components/socialSection';
 import { CONFIG } from './config';
+import { requestFacebookAccessToken } from './facebook';
 import type { AccessRequestInfo, DayDetail, TripDetail, TripSummary, UserInfo } from './types';
 
 const app = document.getElementById('app') as HTMLDivElement;
@@ -41,6 +44,7 @@ type Route =
   | { name: 'trip'; tripId: string }
   | { name: 'day'; tripId: string; dayId: string; highlightCommentId?: number }
   | { name: 'myComments' }
+  | { name: 'account' }
   | { name: 'adminUsers' };
 
 function parseRoute(): Route {
@@ -54,6 +58,9 @@ function parseRoute(): Route {
   }
   if (hash === '/hozzaszolasaim') {
     return { name: 'myComments' };
+  }
+  if (hash === '/fiokom') {
+    return { name: 'account' };
   }
   const dayMatch = hash.match(/^\/utazas\/([^/]+)\/nap\/([^/]+)$/);
   if (dayMatch) {
@@ -105,10 +112,10 @@ function renderShell(contentHtml: string): HTMLElement {
           <button type="button" class="btn" id="refresh-btn" ${isRefreshing ? 'disabled' : ''}>
             &#8635; Frissítés
           </button>
-          <span class="user-pill" title="${escapeHtml(user.email)}">
+          <a class="user-pill user-pill-link" href="#/fiokom" title="Fiókom és összekapcsolt fiókok">
             ${avatarHtml}
             <span class="user-name-text">${escapeHtml(user.name)}</span>
-          </span>
+          </a>
           <button type="button" class="btn" id="logout-btn">Kilépés</button>
         </div>
       </div>
@@ -165,18 +172,59 @@ function renderLogin(
           </div>`
       : '';
 
+  const showFacebookBtn = Boolean(CONFIG.facebookAppId || CONFIG.demoMode);
+
   app.innerHTML = `
     <div class="login-shell">
       <div class="login-card">
         <img class="login-logo" src="${logoUrl}" alt="Útirány Online" />
         <h1>Útirány Online</h1>
-        <p>Az utazási napló megtekintéséhez jelentkezz be az engedélyezett Google-fiókoddal.</p>
+        <p>Az utazási napló megtekintéséhez jelentkezz be az engedélyezett fiókoddal.</p>
         <div class="google-btn-slot" id="google-signin-slot"></div>
+        ${
+          showFacebookBtn
+            ? `<div class="login-divider"><span>vagy</span></div>
+               <button type="button" class="btn btn-facebook login-fb-btn" id="facebook-signin-btn">
+                 <span class="fb-btn-icon">f</span>
+                 <span>Bejelentkezés Facebookkal</span>
+               </button>`
+            : ''
+        }
         ${errorMessage ? `<div class="error-banner">${escapeHtml(errorMessage)}</div>` : ''}
         ${requestBoxHtml}
       </div>
     </div>
   `;
+
+  const handleLoginError = (err: unknown) => {
+    const msg = err instanceof Error ? err.message : 'Sikertelen bejelentkezés.';
+    if (
+      err instanceof ApiError &&
+      err.status === 403 &&
+      err.data.canRequestAccess === true &&
+      typeof err.data.requestToken === 'string'
+    ) {
+      renderLogin(msg, {
+        alreadyRequested: Boolean(err.data.alreadyRequested),
+        requestToken: err.data.requestToken,
+      });
+      return;
+    }
+    renderLogin(msg);
+  };
+
+  const fbBtn = document.getElementById('facebook-signin-btn') as HTMLButtonElement | null;
+  fbBtn?.addEventListener('click', async () => {
+    fbBtn.disabled = true;
+    try {
+      const accessToken = await requestFacebookAccessToken();
+      const res = await loginWithFacebookToken(accessToken);
+      currentUser = res.user;
+      void renderCurrentRoute(false);
+    } catch (err) {
+      handleLoginError(err);
+    }
+  });
 
   if (accessRequest && !accessRequest.alreadyRequested && !requestSuccess) {
     const reqBtn = document.getElementById('request-access-btn') as HTMLButtonElement | null;
@@ -231,20 +279,7 @@ function renderLogin(
           currentUser = res.user;
           void renderCurrentRoute(false);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Sikertelen bejelentkezés.';
-          if (
-            err instanceof ApiError &&
-            err.status === 403 &&
-            err.data.canRequestAccess === true &&
-            typeof err.data.requestToken === 'string'
-          ) {
-            renderLogin(msg, {
-              alreadyRequested: Boolean(err.data.alreadyRequested),
-              requestToken: err.data.requestToken,
-            });
-            return;
-          }
-          renderLogin(msg);
+          handleLoginError(err);
         }
       },
     });
@@ -490,6 +525,12 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
       const container = renderShell('');
       isRefreshing = false;
       await mountMyCommentsView(container, forceRefresh);
+    } else if (route.name === 'account') {
+      const container = renderShell('');
+      isRefreshing = false;
+      mountAccountView(container, currentUser, (updated) => {
+        currentUser = updated;
+      });
     } else if (route.name === 'trips') {
       const trips = await fetchTrips(forceRefresh);
       isRefreshing = false;

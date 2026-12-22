@@ -4,6 +4,9 @@ export interface UserInfo {
   picture?: string;
   isAdmin: boolean;
   isSuperAdmin: boolean;
+  hasGoogle?: boolean;
+  hasFacebook?: boolean;
+  facebookName?: string | null;
   pendingRequestsCount?: number;
 }
 
@@ -15,6 +18,9 @@ export interface ManagedUser {
   isAllowed: boolean;
   isAdmin: boolean;
   isSuperAdmin: boolean;
+  hasGoogle?: boolean;
+  hasFacebook?: boolean;
+  facebookName?: string | null;
   accessRequestedAt: string | null;
   createdAt: string;
   lastLoginAt: string | null;

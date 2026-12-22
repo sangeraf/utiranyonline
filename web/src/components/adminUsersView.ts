@@ -23,6 +23,13 @@ function formatDate(iso: string | null): string {
   }).format(d);
 }
 
+function displayEmail(u: ManagedUser): string {
+  if (u.email.endsWith('@facebook.local')) {
+    return u.hasFacebook ? 'Facebook-fiók' : '';
+  }
+  return u.email;
+}
+
 function renderAvatar(u: ManagedUser): string {
   if (u.picture) {
     return `<img class="social-avatar" src="${escapeHtml(u.picture)}" alt="" referrerpolicy="no-referrer" />`;
@@ -71,7 +78,7 @@ export async function mountAdminUsersView(
                             <span class="status-badge badge-request">Kérelem</span>
                           </div>
                           <div class="user-row-meta">
-                            ${u.name ? `<span>${escapeHtml(u.email)}</span> • ` : ''}
+                            ${displayEmail(u) ? `<span>${escapeHtml(displayEmail(u))}</span> • ` : ''}
                             <span>Kérve: ${escapeHtml(formatDate(u.accessRequestedAt))}</span>
                           </div>
                         </div>
@@ -181,7 +188,8 @@ export async function mountAdminUsersView(
                       ${badge}
                     </div>
                     <div class="user-row-meta">
-                      ${u.name ? `<span>${escapeHtml(u.email)}</span> • ` : ''}
+                      ${displayEmail(u) ? `<span>${escapeHtml(displayEmail(u))}</span> • ` : ''}
+                      ${u.hasFacebook && !u.email.endsWith('@facebook.local') ? `<span>Facebook összekapcsolva</span> • ` : ''}
                       <span>Utolsó belépés: ${escapeHtml(formatDate(u.lastLoginAt))}</span>
                     </div>
                   </div>

@@ -33,6 +33,9 @@ export const DEMO_USER: UserInfo = {
   name: 'Demó Utazó',
   isAdmin: true,
   isSuperAdmin: true,
+  hasGoogle: true,
+  hasFacebook: false,
+  facebookName: null,
   pendingRequestsCount: 1,
 };
 

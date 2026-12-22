@@ -6,9 +6,15 @@ CREATE TABLE IF NOT EXISTS users (
   is_allowed INTEGER NOT NULL DEFAULT 1,
   is_admin INTEGER NOT NULL DEFAULT 0,
   access_requested_at TEXT,
+  facebook_id TEXT,
+  facebook_name TEXT,
   created_at TEXT NOT NULL,
   last_login_at TEXT
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_facebook_id
+  ON users(facebook_id)
+  WHERE facebook_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS day_likes (
   day_id TEXT NOT NULL,
