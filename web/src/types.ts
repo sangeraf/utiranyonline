@@ -137,6 +137,8 @@ export interface TripDetail {
 export interface PhotoItem {
   id: string;
   name: string;
+  type?: 'image' | 'video';
+  durationMs?: number | null;
   caption: string | null;
   takenAt: string | null;
   width: number | null;

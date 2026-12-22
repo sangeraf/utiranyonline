@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseDayText } from '../../shared/parser.ts';
+import { extractYouTubeVideoId, parseDayText } from '../../shared/parser.ts';
 import { parseAllowedEmails, signJwt, verifyJwt } from '../src/auth.ts';
 import { isAdminEmail, MAX_COMMENT_LENGTH, normalizeEmail, validateCommentBody } from '../src/db.ts';
-import { compareHuNatural, isCoverImage, isTextPostFile, sortPhotos } from '../src/drive.ts';
+import {
+  compareHuNatural,
+  isCoverImage,
+  isMediaFile,
+  isTextPostFile,
+  isVideoFile,
+  sortPhotos,
+} from '../src/drive.ts';
 import {
   buildAdminNewCommentEmail,
   buildCommentReplyEmail,
@@ -227,4 +234,27 @@ test('notification helpers build links, emails, and skip unconfigured channels s
 
   const emailSent = await sendEmailViaWebhook({}, postMail);
   assert.equal(emailSent, false);
+});
+
+test('YouTube embeds and Drive video classification work safely', () => {
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('https://youtu.be/dQw4w9WgXcQ?t=42'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('video: https://youtube.com/shorts/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('videó: https://m.youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('https://example.com/watch?v=dQw4w9WgXcQ'), null);
+  assert.equal(extractYouTubeVideoId('javascript:alert(1)'), null);
+
+  const parsed = parseDayText(
+    '# Nap\n\nNézd meg ezt:\nhttps://youtu.be/dQw4w9WgXcQ\n\nSzuper volt!'
+  );
+  assert.match(
+    parsed.html,
+    /<div class="video-embed"><iframe src="https:\/\/www\.youtube-nocookie\.com\/embed\/dQw4w9WgXcQ"/
+  );
+  assert.match(parsed.html, /<p>Nézd meg ezt:<\/p>/);
+  assert.match(parsed.html, /<p>Szuper volt!<\/p>/);
+
+  assert.equal(isVideoFile({ id: '1', name: 'clip.mp4', mimeType: 'video/mp4' }), true);
+  assert.equal(isMediaFile({ id: '1', name: 'clip.mov', mimeType: 'video/quicktime' }), true);
+  assert.equal(isVideoFile({ id: '2', name: 'pic.jpg', mimeType: 'image/jpeg' }), false);
 });

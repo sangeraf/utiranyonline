@@ -121,6 +121,11 @@ export interface DriveFile {
     width?: number;
     height?: number;
   };
+  videoMediaMetadata?: {
+    width?: number;
+    height?: number;
+    durationMillis?: string;
+  };
 }
 
 export interface MediaRef {
@@ -149,6 +154,8 @@ export interface DaySummary {
 export interface PhotoItem {
   id: string;
   name: string;
+  type?: 'image' | 'video';
+  durationMs?: number | null;
   caption: string | null;
   takenAt: string | null;
   width: number | null;

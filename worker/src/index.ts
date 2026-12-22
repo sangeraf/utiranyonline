@@ -46,7 +46,9 @@ import {
   isCoverImage,
   isFolder,
   isImageFile,
+  isMediaFile,
   isTextPostFile,
+  isVideoFile,
   mediaVersion,
   sortPhotos,
 } from './drive';
@@ -97,7 +99,8 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
   const allowed = getAllowedOrigins(env);
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Range',
+    'Access-Control-Expose-Headers': 'Accept-Ranges, Content-Range, Content-Length',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -190,7 +193,8 @@ function resolveDayCover(coverName: string | null, sortedPhotos: DriveFile[]): M
 async function buildDaySummary(drive: DriveClient, dayFolder: DriveFile): Promise<DaySummary> {
   const files = await drive.listChildren(dayFolder.id, false);
   const txtFile = files.find((f) => !isFolder(f) && isTextPostFile(f));
-  const photos = sortPhotos(files.filter((f) => !isFolder(f) && isImageFile(f)));
+  const mediaFiles = sortPhotos(files.filter((f) => !isFolder(f) && isMediaFile(f)));
+  const imageFiles = mediaFiles.filter(isImageFile);
 
   let title = dayFolder.name;
   let date: string | null = null;
@@ -209,8 +213,8 @@ async function buildDaySummary(drive: DriveClient, dayFolder: DriveFile): Promis
     folderName: dayFolder.name,
     title,
     date,
-    photoCount: photos.length,
-    cover: resolveDayCover(coverName, photos),
+    photoCount: mediaFiles.length,
+    cover: resolveDayCover(coverName, imageFiles.length > 0 ? imageFiles : mediaFiles),
   };
 }
 
@@ -297,7 +301,8 @@ async function buildDayDetail(
   const dayFolder = dayFolders[dayIndex];
   const files = await drive.listChildren(dayFolder.id, false);
   const txtFile = files.find((f) => !isFolder(f) && isTextPostFile(f));
-  const sortedPhotos = sortPhotos(files.filter((f) => !isFolder(f) && isImageFile(f)));
+  const sortedMedia = sortPhotos(files.filter((f) => !isFolder(f) && isMediaFile(f)));
+  const imageFiles = sortedMedia.filter(isImageFile);
 
   let title = dayFolder.name;
   let date: string | null = null;
@@ -313,15 +318,27 @@ async function buildDayDetail(
     html = parsed.html;
   }
 
-  const photos: PhotoItem[] = sortedPhotos.map((p) => ({
-    id: p.id,
-    name: p.name,
-    caption: p.description?.trim() || null,
-    takenAt: p.imageMediaMetadata?.time || null,
-    width: p.imageMediaMetadata?.width ?? null,
-    height: p.imageMediaMetadata?.height ?? null,
-    v: mediaVersion(p),
-  }));
+  const photos: PhotoItem[] = sortedMedia.map((p) => {
+    const video = isVideoFile(p);
+    const durationNum = p.videoMediaMetadata?.durationMillis
+      ? Number(p.videoMediaMetadata.durationMillis)
+      : null;
+    return {
+      id: p.id,
+      name: p.name,
+      type: video ? 'video' : 'image',
+      durationMs: durationNum !== null && Number.isFinite(durationNum) ? durationNum : null,
+      caption: p.description?.trim() || null,
+      takenAt: p.imageMediaMetadata?.time || null,
+      width: video
+        ? (p.videoMediaMetadata?.width ?? null)
+        : (p.imageMediaMetadata?.width ?? null),
+      height: video
+        ? (p.videoMediaMetadata?.height ?? null)
+        : (p.imageMediaMetadata?.height ?? null),
+      v: mediaVersion(p),
+    };
+  });
 
   const prevFolder = dayIndex > 0 ? dayFolders[dayIndex - 1] : null;
   const nextFolder = dayIndex < dayFolders.length - 1 ? dayFolders[dayIndex + 1] : null;
@@ -334,7 +351,7 @@ async function buildDayDetail(
     title,
     date,
     html,
-    cover: resolveDayCover(coverName, sortedPhotos),
+    cover: resolveDayCover(coverName, imageFiles.length > 0 ? imageFiles : sortedMedia),
     photos,
     prevDay: prevFolder ? { id: prevFolder.id, title: prevFolder.name } : null,
     nextDay: nextFolder ? { id: nextFolder.id, title: nextFolder.name } : null,
@@ -592,27 +609,49 @@ export default {
 
         const size = url.searchParams.get('size') === 'thumb' ? 'thumb' : 'full';
         const v = url.searchParams.get('v') || '1';
+        const rangeHeader = size === 'full' ? request.headers.get('Range') : null;
         const cache = caches.default;
         const cacheReq = new Request(
           `https://utiranyonline-cache.internal/media/${fileId}/${size}/${encodeURIComponent(v)}`
         );
 
-        const cachedMedia = await cache.match(cacheReq);
-        if (cachedMedia) {
-          const headers = new Headers(cachedMedia.headers);
-          for (const [k, val] of Object.entries(corsHeaders(request, env))) {
-            headers.set(k, val);
+        if (!rangeHeader) {
+          const cachedMedia = await cache.match(cacheReq);
+          if (cachedMedia) {
+            const headers = new Headers(cachedMedia.headers);
+            for (const [k, val] of Object.entries(corsHeaders(request, env))) {
+              headers.set(k, val);
+            }
+            return new Response(cachedMedia.body, { status: cachedMedia.status, headers });
           }
-          return new Response(cachedMedia.body, { status: cachedMedia.status, headers });
         }
 
         const drive = await createDriveClient(env);
-        const upstream = await drive.fetchMedia(fileId, size);
-        if (!upstream.ok) {
-          return jsonResponse({ error: 'A kép nem található.' }, request, env, upstream.status);
+        const upstream = await drive.fetchMedia(fileId, size, rangeHeader);
+        if (!upstream.ok && upstream.status !== 206) {
+          return jsonResponse({ error: 'A médiafájl nem található.' }, request, env, upstream.status);
         }
 
-        const contentType = upstream.headers.get('Content-Type') || 'image/jpeg';
+        const contentType = upstream.headers.get('Content-Type') || 'application/octet-stream';
+        const isStreamingMedia = Boolean(rangeHeader) || contentType.startsWith('video/');
+
+        if (isStreamingMedia) {
+          const headers = new Headers({
+            'Content-Type': contentType,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': `private, max-age=${MEDIA_CACHE_TTL_SECONDS}`,
+            ...corsHeaders(request, env),
+          });
+          const contentLength = upstream.headers.get('Content-Length');
+          const contentRange = upstream.headers.get('Content-Range');
+          if (contentLength) headers.set('Content-Length', contentLength);
+          if (contentRange) headers.set('Content-Range', contentRange);
+          return new Response(upstream.body, {
+            status: upstream.status,
+            headers,
+          });
+        }
+
         const bodyBytes = await upstream.arrayBuffer();
 
         const cacheResp = new Response(bodyBytes, {

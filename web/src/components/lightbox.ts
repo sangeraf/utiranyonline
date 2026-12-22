@@ -19,6 +19,12 @@ export class Lightbox {
     window.removeEventListener('keydown', this.handleKeyDown);
     document.body.style.overflow = '';
     if (this.overlay) {
+      const video = this.overlay.querySelector('.lightbox-video') as HTMLVideoElement | null;
+      if (video) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      }
       this.overlay.remove();
       this.overlay = null;
     }
@@ -57,6 +63,7 @@ export class Lightbox {
         <button type="button" class="lightbox-nav lightbox-prev" aria-label="Előző kép">&#8249;</button>
         <figure class="lightbox-figure">
           <img class="lightbox-img" alt="" />
+          <video class="lightbox-video" controls playsinline preload="metadata"></video>
           <figcaption class="lightbox-caption"></figcaption>
         </figure>
         <button type="button" class="lightbox-nav lightbox-next" aria-label="Következő kép">&#8250;</button>
@@ -105,13 +112,30 @@ export class Lightbox {
     if (!photo) return;
 
     const img = this.overlay.querySelector('.lightbox-img') as HTMLImageElement;
+    const video = this.overlay.querySelector('.lightbox-video') as HTMLVideoElement;
     const caption = this.overlay.querySelector('.lightbox-caption') as HTMLElement;
     const counter = this.overlay.querySelector('.lightbox-counter') as HTMLElement;
     const prevBtn = this.overlay.querySelector('.lightbox-prev') as HTMLButtonElement;
     const nextBtn = this.overlay.querySelector('.lightbox-next') as HTMLButtonElement;
 
-    img.src = mediaUrl({ id: photo.id, v: photo.v }, 'full');
-    img.alt = photo.caption || photo.name;
+    const fullSrc = mediaUrl({ id: photo.id, v: photo.v }, 'full');
+    if (photo.type === 'video') {
+      img.style.display = 'none';
+      img.removeAttribute('src');
+      video.style.display = 'block';
+      video.poster = mediaUrl({ id: photo.id, v: photo.v }, 'thumb');
+      video.src = fullSrc;
+      video.load();
+    } else {
+      video.pause();
+      video.style.display = 'none';
+      video.removeAttribute('src');
+      video.removeAttribute('poster');
+      video.load();
+      img.style.display = 'block';
+      img.src = fullSrc;
+      img.alt = photo.caption || photo.name;
+    }
 
     caption.textContent = photo.caption || '';
     caption.style.display = photo.caption ? 'block' : 'none';

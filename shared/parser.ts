@@ -35,6 +35,42 @@ const META_DATE_RE = /^(?:date|dátum|datum)\s*:\s*(.*)$/i;
 const META_COVER_RE = /^(?:cover|borító|borito)\s*:\s*(.*)$/i;
 const UNORDERED_ITEM_RE = /^(?:[-*•])\s+(.*)$/;
 const ORDERED_ITEM_RE = /^\d+\.\s+(.*)$/;
+const VIDEO_PREFIX_RE = /^(?:video|videó|youtube)\s*:\s*(.+)$/i;
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+/**
+ * Extracts a YouTube video ID from a standalone YouTube URL or `video: <url>` line.
+ * Supports youtube.com/watch?v=, youtu.be/, youtube.com/shorts/, youtube.com/embed/.
+ */
+export function extractYouTubeVideoId(line: string): string | null {
+  const trimmed = line.trim();
+  const prefixMatch = trimmed.match(VIDEO_PREFIX_RE);
+  const candidate = (prefixMatch ? prefixMatch[1] : trimmed).trim();
+  if (!/^https?:\/\/\S+$/i.test(candidate)) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+  let id: string | null = null;
+
+  if (host === 'youtu.be') {
+    id = parsed.pathname.split('/').filter(Boolean)[0] ?? null;
+  } else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'watch') {
+      id = parsed.searchParams.get('v');
+    } else if (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') {
+      id = parts[1] ?? null;
+    }
+  }
+
+  return id && YOUTUBE_ID_RE.test(id) ? id : null;
+}
 
 export function parseDayText(input: string): ParsedDayPost {
   const normalized = input.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
@@ -147,6 +183,17 @@ export function parseDayText(input: string): ParsedDayPost {
         listType = 'ol';
       }
       listItems.push(olMatch[1].trim());
+      continue;
+    }
+
+    // Standalone YouTube URL or `video: <youtube-url>`
+    const ytId = extractYouTubeVideoId(trimmed);
+    if (ytId) {
+      flushParagraph();
+      flushList();
+      htmlParts.push(
+        `<div class="video-embed"><iframe src="https://www.youtube-nocookie.com/embed/${ytId}" title="YouTube videó" loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>`
+      );
       continue;
     }
 

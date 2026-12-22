@@ -116,7 +116,7 @@ export class DriveClient {
     }
     const q = qParts.join(' and ');
     const fields =
-      'nextPageToken,files(id,name,mimeType,description,modifiedTime,md5Checksum,thumbnailLink,imageMediaMetadata(time,width,height))';
+      'nextPageToken,files(id,name,mimeType,description,modifiedTime,md5Checksum,thumbnailLink,imageMediaMetadata(time,width,height),videoMediaMetadata(width,height,durationMillis))';
 
     const all: DriveFile[] = [];
     let pageToken: string | undefined;
@@ -165,25 +165,43 @@ export class DriveClient {
     return (await resp.text()).replace(/^\uFEFF/, '');
   }
 
-  async fetchMedia(fileId: string, size: 'thumb' | 'full'): Promise<Response> {
+  async fetchMedia(
+    fileId: string,
+    size: 'thumb' | 'full',
+    rangeHeader?: string | null
+  ): Promise<Response> {
     const meta = await this.getFileMeta(fileId);
-    if (!meta.mimeType.startsWith('image/')) {
-      return new Response('Not an image', { status: 400 });
+    const isImage = meta.mimeType.startsWith('image/');
+    const isVideo = meta.mimeType.startsWith('video/');
+    if (!isImage && !isVideo) {
+      return new Response('Unsupported media type', { status: 400 });
     }
 
-    if (size === 'thumb' && meta.thumbnailLink) {
-      const thumbUrl = meta.thumbnailLink.replace(/=s\d+$/, '=s900');
-      const thumbResp = await fetch(thumbUrl, {
-        headers: { Authorization: `Bearer ${this.accessToken}` },
-      });
-      if (thumbResp.ok) {
-        return thumbResp;
+    if (size === 'thumb') {
+      if (meta.thumbnailLink) {
+        const thumbUrl = meta.thumbnailLink.replace(/=s\d+$/, '=s900');
+        const thumbResp = await fetch(thumbUrl, {
+          headers: { Authorization: `Bearer ${this.accessToken}` },
+        });
+        if (thumbResp.ok) {
+          return thumbResp;
+        }
       }
+      if (isVideo) {
+        return new Response('Video thumbnail not available', { status: 404 });
+      }
+    }
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.accessToken}`,
+    };
+    if (rangeHeader) {
+      headers.Range = rangeHeader;
     }
 
     return fetch(
       `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
-      { headers: { Authorization: `Bearer ${this.accessToken}` } }
+      { headers }
     );
   }
 }
@@ -194,6 +212,14 @@ export function isFolder(file: DriveFile): boolean {
 
 export function isImageFile(file: DriveFile): boolean {
   return file.mimeType.startsWith('image/');
+}
+
+export function isVideoFile(file: DriveFile): boolean {
+  return file.mimeType.startsWith('video/');
+}
+
+export function isMediaFile(file: DriveFile): boolean {
+  return isImageFile(file) || isVideoFile(file);
 }
 
 export function isGoogleDoc(file: DriveFile): boolean {

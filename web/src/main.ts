@@ -443,24 +443,52 @@ function renderTripView(trip: TripDetail): void {
   });
 }
 
+function formatVideoDuration(durationMs?: number | null): string | null {
+  if (!durationMs || durationMs <= 0) return null;
+  const totalSec = Math.round(durationMs / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 function renderDayView(day: DayDetail, highlightCommentId?: number): void {
+  const videoCount = day.photos.filter((p) => p.type === 'video').length;
+  const photoCount = day.photos.length - videoCount;
+  const galleryLabel =
+    videoCount > 0 && photoCount > 0
+      ? `Fotók és videók (${day.photos.length})`
+      : videoCount > 0
+        ? `Videók (${videoCount})`
+        : `Fotók (${photoCount})`;
+
   const galleryHtml =
     day.photos.length === 0
       ? ''
       : `
         <section class="gallery-section">
-          <h2 class="gallery-heading">Fotók (${day.photos.length})</h2>
+          <h2 class="gallery-heading">${galleryLabel}</h2>
           <div class="photo-grid">
             ${day.photos
-              .map(
-                (photo, idx) => `
-                  <figure class="photo-card" data-photo-idx="${idx}">
+              .map((photo, idx) => {
+                const isVideo = photo.type === 'video';
+                const duration = isVideo ? formatVideoDuration(photo.durationMs) : null;
+                return `
+                  <figure class="photo-card${isVideo ? ' is-video' : ''}" data-photo-idx="${idx}">
                     <div class="photo-thumb-wrap">
                       <img
                         src="${escapeHtml(mediaUrl({ id: photo.id, v: photo.v }, 'thumb'))}"
                         alt="${escapeHtml(photo.caption || photo.name)}"
                         loading="lazy"
                       />
+                      ${
+                        isVideo
+                          ? `<span class="video-play-badge" aria-hidden="true">&#9654;</span>${
+                              duration
+                                ? `<span class="video-duration-badge">${escapeHtml(duration)}</span>`
+                                : ''
+                            }`
+                          : ''
+                      }
                     </div>
                     ${
                       photo.caption
@@ -468,8 +496,8 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
                         : ''
                     }
                   </figure>
-                `
-              )
+                `;
+              })
               .join('')}
           </div>
         </section>
@@ -518,6 +546,12 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
       const idx = Number(card.dataset.photoIdx || 0);
       lightbox.open(day.photos, idx);
     });
+    if (card.classList.contains('is-video')) {
+      const thumbImg = card.querySelector('img');
+      thumbImg?.addEventListener('error', () => {
+        thumbImg.style.display = 'none';
+      });
+    }
   });
 
   const socialRoot = container.querySelector('#day-social-root') as HTMLElement | null;
