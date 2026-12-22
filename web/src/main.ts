@@ -172,7 +172,9 @@ function renderLogin(
           </div>`
       : '';
 
-  const showFacebookBtn = Boolean(CONFIG.facebookAppId || CONFIG.demoMode);
+  const showFacebookBtn = Boolean(
+    CONFIG.facebookEnabled && (CONFIG.facebookAppId || CONFIG.demoMode)
+  );
 
   app.innerHTML = `
     <div class="login-shell">

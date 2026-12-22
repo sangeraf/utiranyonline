@@ -33,8 +33,9 @@ export function mountAccountView(
   const render = () => {
     const hasGoogle = user.hasGoogle ?? isRealEmail(user.email);
     const hasFacebook = Boolean(user.hasFacebook);
-    const fbConfigured = Boolean(CONFIG.facebookAppId || CONFIG.demoMode);
-    const canUnlinkGoogle = hasGoogle && hasFacebook && !user.isSuperAdmin;
+    const fbEnabled = CONFIG.facebookEnabled;
+    const fbConfigured = Boolean(fbEnabled && (CONFIG.facebookAppId || CONFIG.demoMode));
+    const canUnlinkGoogle = fbEnabled && hasGoogle && hasFacebook && !user.isSuperAdmin;
     const canUnlinkFacebook = hasFacebook && hasGoogle;
 
     container.innerHTML = `
@@ -42,7 +43,11 @@ export function mountAccountView(
       <div class="page-toolbar">
         <div>
           <h1 class="page-title">Fiókom</h1>
-          <p class="page-subtitle">Kapcsold össze Google- és Facebook-fiókodat, hogy mindkettővel ugyanabba a fiókba tudj belépni.</p>
+          <p class="page-subtitle">${
+            fbEnabled
+              ? 'Kapcsold össze Google- és Facebook-fiókodat, hogy mindkettővel ugyanabba a fiókba tudj belépni.'
+              : 'A bejelentkezéshez kapcsolt fiókod adatai.'
+          }</p>
         </div>
       </div>
 
@@ -80,7 +85,9 @@ export function mountAccountView(
           </div>
         </div>
 
-        <div class="user-row">
+        ${
+          fbEnabled
+            ? `<div class="user-row">
           <div class="user-row-main">
             <div class="provider-icon provider-facebook">f</div>
             <div class="user-row-info">
@@ -112,7 +119,9 @@ export function mountAccountView(
                   : ''
             }
           </div>
-        </div>
+        </div>`
+            : ''
+        }
       </div>
     `;
 
