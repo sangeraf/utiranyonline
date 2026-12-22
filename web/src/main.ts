@@ -469,22 +469,20 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
                 return `
                   <figure class="photo-card${isVideo ? ' is-video' : ''}${isPortrait ? ' is-portrait' : ''}" data-photo-idx="${idx}">
                     <div class="photo-thumb-wrap">
-                      <div class="photo-frame">
-                        <img
-                          src="${escapeHtml(mediaUrl({ id: photo.id, v: photo.v }, 'thumb'))}"
-                          alt="${escapeHtml(photo.caption || photo.name)}"
-                          loading="lazy"
-                        />
-                        ${
-                          isVideo
-                            ? `<span class="video-play-badge" aria-hidden="true">&#9654;</span>${
-                                duration
-                                  ? `<span class="video-duration-badge">${escapeHtml(duration)}</span>`
-                                  : ''
-                              }`
-                            : ''
-                        }
-                      </div>
+                      <img
+                        src="${escapeHtml(mediaUrl({ id: photo.id, v: photo.v }, 'thumb'))}"
+                        alt="${escapeHtml(photo.caption || photo.name)}"
+                        loading="lazy"
+                      />
+                      ${
+                        isVideo
+                          ? `<span class="video-play-badge" aria-hidden="true">&#9654;</span>${
+                              duration
+                                ? `<span class="video-duration-badge">${escapeHtml(duration)}</span>`
+                                : ''
+                            }`
+                          : ''
+                      }
                     </div>
                     ${
                       photo.caption

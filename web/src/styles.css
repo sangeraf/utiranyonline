@@ -526,10 +526,13 @@ button {
 .photo-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  align-items: center;
+  justify-items: center;
   gap: 1.25rem;
 }
 
 .photo-card {
+  width: 100%;
   margin: 0;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -540,30 +543,22 @@ button {
   transition: transform 0.16s ease;
 }
 
+.photo-card.is-portrait {
+  width: 75%;
+}
+
 .photo-card:hover {
   transform: translateY(-2px);
 }
 
 .photo-thumb-wrap {
-  aspect-ratio: 1 / 1;
-  background: var(--surface-muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-}
-
-.photo-frame {
   position: relative;
-  width: 100%;
   aspect-ratio: 4 / 3;
-  overflow: hidden;
   background: var(--surface-muted);
+  overflow: hidden;
 }
 
-.photo-card.is-portrait .photo-frame {
-  width: auto;
-  height: 100%;
+.photo-card.is-portrait .photo-thumb-wrap {
   aspect-ratio: 3 / 4;
 }
 
@@ -571,7 +566,7 @@ button {
   cursor: pointer;
 }
 
-.photo-card.is-video .photo-frame {
+.photo-card.is-video .photo-thumb-wrap {
   background: linear-gradient(135deg, #1d2824 0%, #2d5a4c 100%);
 }
 
@@ -632,7 +627,7 @@ button {
   border: 0;
 }
 
-.photo-frame img {
+.photo-thumb-wrap img {
   width: 100%;
   height: 100%;
   object-fit: cover;
