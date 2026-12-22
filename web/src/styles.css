@@ -545,17 +545,33 @@ button {
 }
 
 .photo-thumb-wrap {
-  position: relative;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 1 / 1;
   background: var(--surface-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
+}
+
+.photo-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  background: var(--surface-muted);
+}
+
+.photo-card.is-portrait .photo-frame {
+  width: auto;
+  height: 100%;
+  aspect-ratio: 3 / 4;
 }
 
 .photo-card.is-video {
   cursor: pointer;
 }
 
-.photo-card.is-video .photo-thumb-wrap {
+.photo-card.is-video .photo-frame {
   background: linear-gradient(135deg, #1d2824 0%, #2d5a4c 100%);
 }
 
@@ -616,11 +632,12 @@ button {
   border: 0;
 }
 
-.photo-thumb-wrap img {
+.photo-frame img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: center;
+  display: block;
 }
 
 .photo-caption {

@@ -463,24 +463,28 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
             ${day.photos
               .map((photo, idx) => {
                 const isVideo = photo.type === 'video';
+                const isPortrait =
+                  photo.width !== null && photo.height !== null && photo.height > photo.width;
                 const duration = isVideo ? formatVideoDuration(photo.durationMs) : null;
                 return `
-                  <figure class="photo-card${isVideo ? ' is-video' : ''}" data-photo-idx="${idx}">
+                  <figure class="photo-card${isVideo ? ' is-video' : ''}${isPortrait ? ' is-portrait' : ''}" data-photo-idx="${idx}">
                     <div class="photo-thumb-wrap">
-                      <img
-                        src="${escapeHtml(mediaUrl({ id: photo.id, v: photo.v }, 'thumb'))}"
-                        alt="${escapeHtml(photo.caption || photo.name)}"
-                        loading="lazy"
-                      />
-                      ${
-                        isVideo
-                          ? `<span class="video-play-badge" aria-hidden="true">&#9654;</span>${
-                              duration
-                                ? `<span class="video-duration-badge">${escapeHtml(duration)}</span>`
-                                : ''
-                            }`
-                          : ''
-                      }
+                      <div class="photo-frame">
+                        <img
+                          src="${escapeHtml(mediaUrl({ id: photo.id, v: photo.v }, 'thumb'))}"
+                          alt="${escapeHtml(photo.caption || photo.name)}"
+                          loading="lazy"
+                        />
+                        ${
+                          isVideo
+                            ? `<span class="video-play-badge" aria-hidden="true">&#9654;</span>${
+                                duration
+                                  ? `<span class="video-duration-badge">${escapeHtml(duration)}</span>`
+                                  : ''
+                              }`
+                            : ''
+                        }
+                      </div>
                     </div>
                     ${
                       photo.caption
@@ -538,11 +542,23 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
       const idx = Number(card.dataset.photoIdx || 0);
       lightbox.open(day.photos, idx);
     });
-    if (card.classList.contains('is-video')) {
-      const thumbImg = card.querySelector('img');
-      thumbImg?.addEventListener('error', () => {
-        thumbImg.style.display = 'none';
-      });
+    const thumbImg = card.querySelector('img');
+    if (thumbImg) {
+      const syncOrientation = () => {
+        if (thumbImg.naturalWidth > 0 && thumbImg.naturalHeight > 0) {
+          card.classList.toggle('is-portrait', thumbImg.naturalHeight > thumbImg.naturalWidth);
+        }
+      };
+      if (thumbImg.complete) {
+        syncOrientation();
+      } else {
+        thumbImg.addEventListener('load', syncOrientation);
+      }
+      if (card.classList.contains('is-video')) {
+        thumbImg.addEventListener('error', () => {
+          thumbImg.style.display = 'none';
+        });
+      }
     }
   });
 
