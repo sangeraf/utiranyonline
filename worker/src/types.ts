@@ -164,6 +164,12 @@ export interface PhotoItem {
   v: string;
 }
 
+export interface DayNavRef {
+  id: string;
+  title: string;
+  date: string | null;
+}
+
 export interface DayDetail {
   id: string;
   tripId: string;
@@ -174,6 +180,6 @@ export interface DayDetail {
   html: string;
   cover: MediaRef | null;
   photos: PhotoItem[];
-  prevDay: { id: string; title: string } | null;
-  nextDay: { id: string; title: string } | null;
+  prevDay: DayNavRef | null;
+  nextDay: DayNavRef | null;
 }

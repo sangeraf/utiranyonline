@@ -504,14 +504,26 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
           <div>
             ${
               day.prevDay
-                ? `<a href="#/utazas/${encodeURIComponent(day.tripId)}/nap/${encodeURIComponent(day.prevDay.id)}">&larr; ${escapeHtml(day.prevDay.title)}</a>`
+                ? `<a class="day-nav-link day-nav-prev" href="#/utazas/${encodeURIComponent(day.tripId)}/nap/${encodeURIComponent(day.prevDay.id)}">
+                    <span class="day-nav-arrow" aria-hidden="true">&larr;</span>
+                    <span class="day-nav-text">
+                      <span class="day-nav-title">${escapeHtml(day.prevDay.title)}</span>
+                      ${day.prevDay.date ? `<span class="day-nav-date">${escapeHtml(day.prevDay.date)}</span>` : ''}
+                    </span>
+                  </a>`
                 : ''
             }
           </div>
           <div>
             ${
               day.nextDay
-                ? `<a href="#/utazas/${encodeURIComponent(day.tripId)}/nap/${encodeURIComponent(day.nextDay.id)}">${escapeHtml(day.nextDay.title)} &rarr;</a>`
+                ? `<a class="day-nav-link day-nav-next" href="#/utazas/${encodeURIComponent(day.tripId)}/nap/${encodeURIComponent(day.nextDay.id)}">
+                    <span class="day-nav-text">
+                      <span class="day-nav-title">${escapeHtml(day.nextDay.title)}</span>
+                      ${day.nextDay.date ? `<span class="day-nav-date">${escapeHtml(day.nextDay.date)}</span>` : ''}
+                    </span>
+                    <span class="day-nav-arrow" aria-hidden="true">&rarr;</span>
+                  </a>`
                 : ''
             }
           </div>

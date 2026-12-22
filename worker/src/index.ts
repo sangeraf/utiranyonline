@@ -351,6 +351,31 @@ async function buildDayDetail(
   const prevFolder = dayIndex > 0 ? dayFolders[dayIndex - 1] : null;
   const nextFolder = dayIndex < dayFolders.length - 1 ? dayFolders[dayIndex + 1] : null;
 
+  const resolveAdjacentDay = async (folder: DriveFile | null) => {
+    if (!folder) return null;
+    try {
+      const adjFiles = await drive.listChildren(folder.id, false);
+      const adjTxt = adjFiles.find((f) => !isFolder(f) && isTextPostFile(f));
+      if (adjTxt) {
+        const raw = await drive.getFileText(adjTxt);
+        const parsed = parseDayText(raw);
+        return {
+          id: folder.id,
+          title: parsed.title || folder.name,
+          date: parsed.date || null,
+        };
+      }
+    } catch {
+      // Fall back to folder name if reading adjacent post text fails.
+    }
+    return { id: folder.id, title: folder.name, date: null };
+  };
+
+  const [prevDay, nextDay] = await Promise.all([
+    resolveAdjacentDay(prevFolder),
+    resolveAdjacentDay(nextFolder),
+  ]);
+
   return {
     id: dayFolder.id,
     tripId: tripFolder.id,
@@ -361,8 +386,8 @@ async function buildDayDetail(
     html,
     cover: resolveDayCover(coverName, imageFiles.length > 0 ? imageFiles : sortedMedia),
     photos,
-    prevDay: prevFolder ? { id: prevFolder.id, title: prevFolder.name } : null,
-    nextDay: nextFolder ? { id: nextFolder.id, title: nextFolder.name } : null,
+    prevDay,
+    nextDay,
   };
 }
 

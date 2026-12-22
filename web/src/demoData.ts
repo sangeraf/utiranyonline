@@ -168,7 +168,11 @@ export const DEMO_DAY_DETAILS: Record<string, DayDetail> = {
       },
     ],
     prevDay: null,
-    nextDay: { id: 'day-rome-2', title: '02 - Vatikán' },
+    nextDay: {
+      id: 'day-rome-2',
+      title: romeDay2Parsed.title || '02 - Vatikán',
+      date: romeDay2Parsed.date,
+    },
   },
   'day-rome-2': {
     id: 'day-rome-2',
@@ -190,7 +194,11 @@ export const DEMO_DAY_DETAILS: Record<string, DayDetail> = {
         v: '1',
       },
     ],
-    prevDay: { id: 'day-rome-1', title: '01 - Róma' },
+    prevDay: {
+      id: 'day-rome-1',
+      title: romeDay1Parsed.title || '01 - Róma',
+      date: romeDay1Parsed.date,
+    },
     nextDay: null,
   },
   'day-alps-1': {
