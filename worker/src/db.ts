@@ -1,0 +1,541 @@
+import type {
+  AuthUser,
+  CommentItem,
+  DayLikesState,
+  DaySocial,
+  Env,
+  LikeUser,
+  ManagedUser,
+  UserInfo,
+  ViewUser,
+} from './types.ts';
+
+interface UserRow {
+  id: number;
+  email: string;
+  name: string;
+  picture: string | null;
+  is_allowed: number;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+interface LikeJoinRow {
+  id: number;
+  name: string;
+  email: string;
+  picture: string | null;
+}
+
+interface CommentJoinRow {
+  id: number;
+  day_id: string;
+  user_id: number;
+  user_name: string;
+  user_email: string;
+  user_picture: string | null;
+  body: string;
+  created_at: string;
+  updated_at: string | null;
+}
+
+interface ViewJoinRow {
+  id: number;
+  name: string;
+  email: string;
+  picture: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export const MAX_COMMENT_LENGTH = 2000;
+
+export function getAdminEmailSet(env: Pick<Env, 'ADMIN_EMAILS'>): Set<string> {
+  const set = new Set<string>();
+  for (const raw of (env.ADMIN_EMAILS || '').split(',')) {
+    const email = raw.trim().toLowerCase();
+    if (email && email.includes('@')) set.add(email);
+  }
+  return set;
+}
+
+export function isAdminEmail(email: string, env: Pick<Env, 'ADMIN_EMAILS'>): boolean {
+  return getAdminEmailSet(env).has(email.trim().toLowerCase());
+}
+
+export function normalizeEmail(raw: string): string | null {
+  const email = raw.trim().toLowerCase();
+  if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return null;
+  }
+  return email;
+}
+
+export function validateCommentBody(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_COMMENT_LENGTH) {
+    return null;
+  }
+  return trimmed;
+}
+
+function displayName(name: string, email: string): string {
+  return name.trim() || email;
+}
+
+function toManagedUser(row: UserRow, admins: Set<string>): ManagedUser {
+  const email = row.email.toLowerCase();
+  const isAdmin = admins.has(email);
+  return {
+    id: row.id,
+    email,
+    name: row.name,
+    picture: row.picture,
+    isAllowed: isAdmin ? true : row.is_allowed === 1,
+    isAdmin,
+    createdAt: row.created_at,
+    lastLoginAt: row.last_login_at,
+  };
+}
+
+export async function ensureUserOnLogin(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  googleUser: UserInfo
+): Promise<AuthUser | null> {
+  const email = googleUser.email.trim().toLowerCase();
+  const admin = isAdminEmail(email, env);
+  const now = new Date().toISOString();
+
+  const existing = await db
+    .prepare('SELECT * FROM users WHERE email = ?')
+    .bind(email)
+    .first<UserRow>();
+
+  if (!existing) {
+    if (!admin) {
+      return null;
+    }
+    const inserted = await db
+      .prepare(
+        `INSERT INTO users (email, name, picture, is_allowed, created_at, last_login_at)
+         VALUES (?, ?, ?, 1, ?, ?)
+         RETURNING *`
+      )
+      .bind(email, googleUser.name, googleUser.picture ?? null, now, now)
+      .first<UserRow>();
+    if (!inserted) {
+      throw new Error('Nem sikerült létrehozni az admin felhasználót.');
+    }
+    return {
+      id: inserted.id,
+      email: inserted.email,
+      name: displayName(inserted.name, inserted.email),
+      picture: inserted.picture ?? undefined,
+      isAdmin: true,
+    };
+  }
+
+  if (!admin && existing.is_allowed !== 1) {
+    return null;
+  }
+
+  await db
+    .prepare(
+      `UPDATE users
+       SET name = ?, picture = ?, is_allowed = ?, last_login_at = ?
+       WHERE id = ?`
+    )
+    .bind(
+      googleUser.name,
+      googleUser.picture ?? null,
+      admin ? 1 : existing.is_allowed,
+      now,
+      existing.id
+    )
+    .run();
+
+  return {
+    id: existing.id,
+    email,
+    name: displayName(googleUser.name, email),
+    picture: googleUser.picture,
+    isAdmin: admin,
+  };
+}
+
+export async function getAuthorizedUser(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  claims: UserInfo
+): Promise<AuthUser | null> {
+  const email = claims.email.trim().toLowerCase();
+  const admin = isAdminEmail(email, env);
+  const row = await db
+    .prepare('SELECT * FROM users WHERE email = ?')
+    .bind(email)
+    .first<UserRow>();
+
+  if (!row) {
+    if (!admin) return null;
+    return ensureUserOnLogin(db, env, claims);
+  }
+
+  if (!admin && row.is_allowed !== 1) {
+    return null;
+  }
+
+  return {
+    id: row.id,
+    email: row.email,
+    name: displayName(row.name || claims.name, row.email),
+    picture: row.picture ?? claims.picture,
+    isAdmin: admin,
+  };
+}
+
+export async function listManagedUsers(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>
+): Promise<ManagedUser[]> {
+  const admins = getAdminEmailSet(env);
+  const res = await db
+    .prepare('SELECT * FROM users ORDER BY created_at DESC, id DESC')
+    .all<UserRow>();
+  return (res.results || []).map((row) => toManagedUser(row, admins));
+}
+
+export async function addManagedUser(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  rawEmail: string
+): Promise<ManagedUser> {
+  const email = normalizeEmail(rawEmail);
+  if (!email) {
+    throw new Error('Érvénytelen e-mail cím.');
+  }
+  const admins = getAdminEmailSet(env);
+  const now = new Date().toISOString();
+
+  const existing = await db
+    .prepare('SELECT * FROM users WHERE email = ?')
+    .bind(email)
+    .first<UserRow>();
+
+  if (existing) {
+    const updated = await db
+      .prepare('UPDATE users SET is_allowed = 1 WHERE id = ? RETURNING *')
+      .bind(existing.id)
+      .first<UserRow>();
+    return toManagedUser(updated || existing, admins);
+  }
+
+  const inserted = await db
+    .prepare(
+      `INSERT INTO users (email, name, picture, is_allowed, created_at, last_login_at)
+       VALUES (?, '', NULL, 1, ?, NULL)
+       RETURNING *`
+    )
+    .bind(email, now)
+    .first<UserRow>();
+
+  if (!inserted) {
+    throw new Error('Nem sikerült hozzáadni a felhasználót.');
+  }
+  return toManagedUser(inserted, admins);
+}
+
+export async function setManagedUserAllowed(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  userId: number,
+  isAllowed: boolean
+): Promise<ManagedUser | null> {
+  const existing = await db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .bind(userId)
+    .first<UserRow>();
+  if (!existing) return null;
+
+  const admins = getAdminEmailSet(env);
+  if (admins.has(existing.email.toLowerCase()) && !isAllowed) {
+    throw new Error('Admin felhasználó nem tiltható le.');
+  }
+
+  const updated = await db
+    .prepare('UPDATE users SET is_allowed = ? WHERE id = ? RETURNING *')
+    .bind(isAllowed ? 1 : 0, userId)
+    .first<UserRow>();
+
+  return toManagedUser(updated || existing, admins);
+}
+
+export async function deleteManagedUser(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  userId: number
+): Promise<boolean> {
+  const existing = await db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .bind(userId)
+    .first<UserRow>();
+  if (!existing) return false;
+
+  if (isAdminEmail(existing.email, env)) {
+    throw new Error('Admin felhasználó nem törölhető.');
+  }
+
+  await db.prepare('DELETE FROM users WHERE id = ?').bind(userId).run();
+  return true;
+}
+
+export async function recordDayView(
+  db: D1Database,
+  dayId: string,
+  user: AuthUser
+): Promise<void> {
+  if (user.isAdmin) return;
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO day_views (day_id, user_id, first_seen_at, last_seen_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(day_id, user_id) DO UPDATE SET last_seen_at = excluded.last_seen_at`
+    )
+    .bind(dayId, user.id, now, now)
+    .run();
+}
+
+export async function getDayLikes(
+  db: D1Database,
+  dayId: string,
+  currentUserId: number
+): Promise<DayLikesState> {
+  const res = await db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.picture
+       FROM day_likes l
+       JOIN users u ON u.id = l.user_id
+       WHERE l.day_id = ?
+       ORDER BY l.created_at ASC`
+    )
+    .bind(dayId)
+    .all<LikeJoinRow>();
+
+  const users: LikeUser[] = (res.results || []).map((r) => ({
+    id: r.id,
+    name: displayName(r.name, r.email),
+    picture: r.picture,
+  }));
+
+  return {
+    count: users.length,
+    likedByMe: users.some((u) => u.id === currentUserId),
+    users,
+  };
+}
+
+export async function toggleDayLike(
+  db: D1Database,
+  dayId: string,
+  userId: number
+): Promise<DayLikesState> {
+  const existing = await db
+    .prepare('SELECT 1 AS found FROM day_likes WHERE day_id = ? AND user_id = ?')
+    .bind(dayId, userId)
+    .first<{ found: number }>();
+
+  if (existing) {
+    await db
+      .prepare('DELETE FROM day_likes WHERE day_id = ? AND user_id = ?')
+      .bind(dayId, userId)
+      .run();
+  } else {
+    const now = new Date().toISOString();
+    await db
+      .prepare('INSERT INTO day_likes (day_id, user_id, created_at) VALUES (?, ?, ?)')
+      .bind(dayId, userId, now)
+      .run();
+  }
+
+  return getDayLikes(db, dayId, userId);
+}
+
+function toCommentItem(row: CommentJoinRow, currentUser: AuthUser): CommentItem {
+  return {
+    id: row.id,
+    dayId: row.day_id,
+    userId: row.user_id,
+    userName: displayName(row.user_name, row.user_email),
+    userPicture: row.user_picture,
+    body: row.body,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    canEdit: row.user_id === currentUser.id,
+    canDelete: row.user_id === currentUser.id || currentUser.isAdmin,
+  };
+}
+
+export async function getDayComments(
+  db: D1Database,
+  dayId: string,
+  currentUser: AuthUser
+): Promise<CommentItem[]> {
+  const res = await db
+    .prepare(
+      `SELECT c.id, c.day_id, c.user_id, c.body, c.created_at, c.updated_at,
+              u.name AS user_name, u.email AS user_email, u.picture AS user_picture
+       FROM day_comments c
+       JOIN users u ON u.id = c.user_id
+       WHERE c.day_id = ?
+       ORDER BY c.created_at ASC, c.id ASC`
+    )
+    .bind(dayId)
+    .all<CommentJoinRow>();
+
+  return (res.results || []).map((row) => toCommentItem(row, currentUser));
+}
+
+export async function createDayComment(
+  db: D1Database,
+  dayId: string,
+  currentUser: AuthUser,
+  rawBody: string
+): Promise<CommentItem> {
+  const body = validateCommentBody(rawBody);
+  if (!body) {
+    throw new Error(`A hozzászólás 1 és ${MAX_COMMENT_LENGTH} karakter között lehet.`);
+  }
+  const now = new Date().toISOString();
+  const inserted = await db
+    .prepare(
+      `INSERT INTO day_comments (day_id, user_id, body, created_at, updated_at)
+       VALUES (?, ?, ?, ?, NULL)
+       RETURNING id`
+    )
+    .bind(dayId, currentUser.id, body, now)
+    .first<{ id: number }>();
+
+  if (!inserted) {
+    throw new Error('Nem sikerült menteni a hozzászólást.');
+  }
+
+  return {
+    id: inserted.id,
+    dayId,
+    userId: currentUser.id,
+    userName: currentUser.name,
+    userPicture: currentUser.picture ?? null,
+    body,
+    createdAt: now,
+    updatedAt: null,
+    canEdit: true,
+    canDelete: true,
+  };
+}
+
+export async function updateDayComment(
+  db: D1Database,
+  dayId: string,
+  commentId: number,
+  currentUser: AuthUser,
+  rawBody: string
+): Promise<CommentItem | null> {
+  const body = validateCommentBody(rawBody);
+  if (!body) {
+    throw new Error(`A hozzászólás 1 és ${MAX_COMMENT_LENGTH} karakter között lehet.`);
+  }
+
+  const existing = await db
+    .prepare('SELECT id, user_id, created_at FROM day_comments WHERE id = ? AND day_id = ?')
+    .bind(commentId, dayId)
+    .first<{ id: number; user_id: number; created_at: string }>();
+
+  if (!existing) return null;
+  if (existing.user_id !== currentUser.id) {
+    throw new Error('Csak a saját hozzászólásodat szerkesztheted.');
+  }
+
+  const now = new Date().toISOString();
+  await db
+    .prepare('UPDATE day_comments SET body = ?, updated_at = ? WHERE id = ?')
+    .bind(body, now, commentId)
+    .run();
+
+  return {
+    id: existing.id,
+    dayId,
+    userId: currentUser.id,
+    userName: currentUser.name,
+    userPicture: currentUser.picture ?? null,
+    body,
+    createdAt: existing.created_at,
+    updatedAt: now,
+    canEdit: true,
+    canDelete: true,
+  };
+}
+
+export async function deleteDayComment(
+  db: D1Database,
+  dayId: string,
+  commentId: number,
+  currentUser: AuthUser
+): Promise<'deleted' | 'not_found' | 'forbidden'> {
+  const existing = await db
+    .prepare('SELECT id, user_id FROM day_comments WHERE id = ? AND day_id = ?')
+    .bind(commentId, dayId)
+    .first<{ id: number; user_id: number }>();
+
+  if (!existing) return 'not_found';
+  if (existing.user_id !== currentUser.id && !currentUser.isAdmin) {
+    return 'forbidden';
+  }
+
+  await db.prepare('DELETE FROM day_comments WHERE id = ?').bind(commentId).run();
+  return 'deleted';
+}
+
+export async function getDayViews(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  dayId: string
+): Promise<ViewUser[]> {
+  const admins = getAdminEmailSet(env);
+  const res = await db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.picture, v.first_seen_at, v.last_seen_at
+       FROM day_views v
+       JOIN users u ON u.id = v.user_id
+       WHERE v.day_id = ?
+       ORDER BY v.last_seen_at DESC`
+    )
+    .bind(dayId)
+    .all<ViewJoinRow>();
+
+  return (res.results || [])
+    .filter((r) => !admins.has(r.email.toLowerCase()))
+    .map((r) => ({
+      id: r.id,
+      name: displayName(r.name, r.email),
+      email: r.email,
+      picture: r.picture,
+      firstSeenAt: r.first_seen_at,
+      lastSeenAt: r.last_seen_at,
+    }));
+}
+
+export async function getDaySocial(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  dayId: string,
+  currentUser: AuthUser
+): Promise<DaySocial> {
+  await recordDayView(db, dayId, currentUser);
+  const [likes, comments, views] = await Promise.all([
+    getDayLikes(db, dayId, currentUser.id),
+    getDayComments(db, dayId, currentUser),
+    currentUser.isAdmin ? getDayViews(db, env, dayId) : Promise.resolve(null),
+  ]);
+  return { likes, comments, views };
+}

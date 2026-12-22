@@ -12,6 +12,8 @@ import {
   mediaUrl,
 } from './api';
 import { Lightbox } from './components/lightbox';
+import { mountAdminUsersView } from './components/adminUsersView';
+import { mountDaySocial } from './components/socialSection';
 import { CONFIG } from './config';
 import type { DayDetail, TripDetail, TripSummary, UserInfo } from './types';
 
@@ -35,10 +37,14 @@ function escapeHtml(text: string): string {
 type Route =
   | { name: 'trips' }
   | { name: 'trip'; tripId: string }
-  | { name: 'day'; tripId: string; dayId: string };
+  | { name: 'day'; tripId: string; dayId: string }
+  | { name: 'adminUsers' };
 
 function parseRoute(): Route {
   const hash = window.location.hash.replace(/^#/, '') || '/';
+  if (hash === '/admin/felhasznalok') {
+    return { name: 'adminUsers' };
+  }
   const dayMatch = hash.match(/^\/utazas\/([^/]+)\/nap\/([^/]+)$/);
   if (dayMatch) {
     return {
@@ -69,6 +75,11 @@ function renderShell(contentHtml: string): HTMLElement {
           <span>Útirány Online</span>
         </a>
         <div class="header-actions">
+          ${
+            user.isAdmin
+              ? `<a class="btn" href="#/admin/felhasznalok">Felhasználók</a>`
+              : ''
+          }
           <button type="button" class="btn" id="refresh-btn" ${isRefreshing ? 'disabled' : ''}>
             &#8635; Frissítés
           </button>
@@ -344,6 +355,7 @@ function renderDayView(day: DayDetail): void {
         ${day.html || '<p><em>Ehhez a naphoz még nincs szöveges bejegyzés.</em></p>'}
       </div>
       ${galleryHtml}
+      <section class="social-section" id="day-social-root"></section>
       ${navHtml}
     </article>
   `);
@@ -354,6 +366,11 @@ function renderDayView(day: DayDetail): void {
       lightbox.open(day.photos, idx);
     });
   });
+
+  const socialRoot = container.querySelector('#day-social-root') as HTMLElement | null;
+  if (socialRoot) {
+    void mountDaySocial(socialRoot, day.id);
+  }
 }
 
 async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
@@ -367,7 +384,16 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
 
   const route = parseRoute();
   try {
-    if (route.name === 'trips') {
+    if (route.name === 'adminUsers') {
+      if (!currentUser.isAdmin) {
+        isRefreshing = false;
+        renderError('Csak adminisztrátorok számára elérhető.');
+        return;
+      }
+      const container = renderShell('');
+      isRefreshing = false;
+      await mountAdminUsersView(container);
+    } else if (route.name === 'trips') {
       const trips = await fetchTrips(forceRefresh);
       isRefreshing = false;
       renderTripsView(trips);

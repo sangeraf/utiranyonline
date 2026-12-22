@@ -31,6 +31,7 @@ export const DEMO_IMAGES: Record<string, string> = {
 export const DEMO_USER: UserInfo = {
   email: 'demo@utirany.online',
   name: 'Demó Utazó',
+  isAdmin: true,
 };
 
 const romeDay1Parsed = parseDayText(`

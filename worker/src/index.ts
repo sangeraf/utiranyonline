@@ -1,11 +1,18 @@
 import { parseDayText } from '../../shared/parser';
+import { signJwt, verifyGoogleIdToken, verifyJwt, type SessionClaims } from './auth';
 import {
-  parseAllowedEmails,
-  signJwt,
-  verifyGoogleIdToken,
-  verifyJwt,
-  type SessionClaims,
-} from './auth';
+  addManagedUser,
+  createDayComment,
+  deleteDayComment,
+  deleteManagedUser,
+  ensureUserOnLogin,
+  getAuthorizedUser,
+  getDaySocial,
+  listManagedUsers,
+  setManagedUserAllowed,
+  toggleDayLike,
+  updateDayComment,
+} from './db';
 import {
   compareHuNatural,
   DriveClient,
@@ -27,7 +34,7 @@ import type {
   TripSummary,
 } from './types';
 
-const DATA_CACHE_TTL_SECONDS = 120; // 2 minutes for Drive listings & .txt
+const DATA_CACHE_TTL_SECONDS = 120; // 2 minutes for Drive listings & .txt/Docs
 const MEDIA_CACHE_TTL_SECONDS = 86400; // 24 hours for photos (versioned by v=)
 const SESSION_TTL_SECONDS = 14 * 24 * 60 * 60; // 14 days
 const MEDIA_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
@@ -43,7 +50,7 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('Origin') || '';
   const allowed = getAllowedOrigins(env);
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -71,6 +78,13 @@ function jsonResponse(
       ...extraHeaders,
     },
   });
+}
+
+function requireDb(env: Env): D1Database {
+  if (!env.DB) {
+    throw new Error('Hiányzik a Cloudflare D1 adatbázis (DB) kapcsolat.');
+  }
+  return env.DB;
 }
 
 async function createDriveClient(env: Env): Promise<DriveClient> {
@@ -106,42 +120,6 @@ async function withEdgeCache<T>(
   return value;
 }
 
-async function getAllowedEmailSet(
-  env: Env,
-  drive: DriveClient,
-  bypassCache: boolean,
-  ctx: ExecutionContext
-): Promise<Set<string>> {
-  const emails = await withEdgeCache<string[]>(
-    `allowlist/${env.DRIVE_ROOT_FOLDER_ID}`,
-    DATA_CACHE_TTL_SECONDS,
-    bypassCache,
-    ctx,
-    async () => {
-      const set = new Set<string>();
-      for (const raw of (env.ADMIN_EMAILS || '').split(',')) {
-        const email = raw.trim().toLowerCase();
-        if (email && email.includes('@')) set.add(email);
-      }
-
-      const rootFiles = await drive.listChildren(env.DRIVE_ROOT_FOLDER_ID, false);
-      const allowFile = rootFiles.find((f) => {
-        if (isFolder(f) || !isTextPostFile(f)) return false;
-        const name = f.name.toLowerCase();
-        return name === 'allowed_users.txt' || name === 'allowed_users';
-      });
-      if (allowFile) {
-        const content = await drive.getFileText(allowFile);
-        for (const email of parseAllowedEmails(content)) {
-          set.add(email);
-        }
-      }
-      return Array.from(set);
-    }
-  );
-  return new Set(emails);
-}
-
 async function requireSession(request: Request, env: Env): Promise<SessionClaims | null> {
   const authHeader = request.headers.get('Authorization') || '';
   if (!authHeader.startsWith('Bearer ')) return null;
@@ -150,10 +128,7 @@ async function requireSession(request: Request, env: Env): Promise<SessionClaims
   return verifyJwt(token, env.SESSION_SECRET, 'session');
 }
 
-function resolveDayCover(
-  coverName: string | null,
-  sortedPhotos: DriveFile[]
-): MediaRef | null {
+function resolveDayCover(coverName: string | null, sortedPhotos: DriveFile[]): MediaRef | null {
   if (sortedPhotos.length === 0) return null;
   if (coverName) {
     const target = coverName.trim().toLowerCase();
@@ -342,11 +317,11 @@ export default {
           return jsonResponse({ error: 'Hiányzó Google azonosító token.' }, request, env, 400);
         }
 
-        const user = await verifyGoogleIdToken(body.credential, env.GOOGLE_CLIENT_ID);
-        const drive = await createDriveClient(env);
-        const allowed = await getAllowedEmailSet(env, drive, true, ctx);
+        const googleUser = await verifyGoogleIdToken(body.credential, env.GOOGLE_CLIENT_ID);
+        const db = requireDb(env);
+        const authUser = await ensureUserOnLogin(db, env, googleUser);
 
-        if (!allowed.has(user.email.toLowerCase())) {
+        if (!authUser) {
           return jsonResponse(
             { error: 'Ez a Google-fiók nincs jogosultsággal ellátva az oldal megtekintéséhez.' },
             request,
@@ -355,12 +330,30 @@ export default {
           );
         }
 
+        const tokenPayload = {
+          email: authUser.email,
+          name: authUser.name,
+          picture: authUser.picture,
+        };
         const [token, mediaToken] = await Promise.all([
-          signJwt({ ...user, scope: 'session' }, env.SESSION_SECRET, SESSION_TTL_SECONDS),
-          signJwt({ ...user, scope: 'media' }, env.SESSION_SECRET, MEDIA_TOKEN_TTL_SECONDS),
+          signJwt({ ...tokenPayload, scope: 'session' }, env.SESSION_SECRET, SESSION_TTL_SECONDS),
+          signJwt({ ...tokenPayload, scope: 'media' }, env.SESSION_SECRET, MEDIA_TOKEN_TTL_SECONDS),
         ]);
 
-        return jsonResponse({ token, mediaToken, user }, request, env);
+        return jsonResponse(
+          {
+            token,
+            mediaToken,
+            user: {
+              email: authUser.email,
+              name: authUser.name,
+              picture: authUser.picture,
+              isAdmin: authUser.isAdmin,
+            },
+          },
+          request,
+          env
+        );
       }
 
       // Authenticated media proxy (supports ?t=<mediaToken> for <img> tags or Bearer session token)
@@ -423,15 +416,15 @@ export default {
         });
       }
 
-      // All remaining endpoints require a valid session token
+      // All remaining endpoints require a valid session token + authorized D1 user
       const session = await requireSession(request, env);
       if (!session) {
         return jsonResponse({ error: 'Bejelentkezés szükséges.' }, request, env, 401);
       }
 
-      const drive = await createDriveClient(env);
-      const allowed = await getAllowedEmailSet(env, drive, bypassCache, ctx);
-      if (!allowed.has(session.email.toLowerCase())) {
+      const db = requireDb(env);
+      const authUser = await getAuthorizedUser(db, env, session);
+      if (!authUser) {
         return jsonResponse(
           { error: 'A jogosultságod visszavonásra került.' },
           request,
@@ -442,18 +435,181 @@ export default {
 
       // Session info + refreshed media token
       if (path === '/api/auth/me' && request.method === 'GET') {
-        const user = {
-          email: session.email,
-          name: session.name,
-          picture: session.picture,
-        };
         const mediaToken = await signJwt(
-          { ...user, scope: 'media' },
+          {
+            email: authUser.email,
+            name: authUser.name,
+            picture: authUser.picture,
+            scope: 'media',
+          },
           env.SESSION_SECRET,
           MEDIA_TOKEN_TTL_SECONDS
         );
-        return jsonResponse({ user, mediaToken }, request, env);
+        return jsonResponse(
+          {
+            user: {
+              email: authUser.email,
+              name: authUser.name,
+              picture: authUser.picture,
+              isAdmin: authUser.isAdmin,
+            },
+            mediaToken,
+          },
+          request,
+          env
+        );
       }
+
+      // --- Social endpoints (D1, always live) ---
+
+      // GET /api/days/:dayId/social
+      const socialMatch = path.match(/^\/api\/days\/([A-Za-z0-9_-]+)\/social$/);
+      if (socialMatch && request.method === 'GET') {
+        const dayId = socialMatch[1];
+        const social = await getDaySocial(db, env, dayId, authUser);
+        return jsonResponse(social, request, env);
+      }
+
+      // POST /api/days/:dayId/like
+      const likeMatch = path.match(/^\/api\/days\/([A-Za-z0-9_-]+)\/like$/);
+      if (likeMatch && request.method === 'POST') {
+        const dayId = likeMatch[1];
+        const likes = await toggleDayLike(db, dayId, authUser.id);
+        return jsonResponse({ likes }, request, env);
+      }
+
+      // POST /api/days/:dayId/comments
+      const commentsMatch = path.match(/^\/api\/days\/([A-Za-z0-9_-]+)\/comments$/);
+      if (commentsMatch && request.method === 'POST') {
+        const dayId = commentsMatch[1];
+        const body = (await request.json().catch(() => ({}))) as { body?: string };
+        try {
+          const comment = await createDayComment(db, dayId, authUser, body.body || '');
+          return jsonResponse({ comment }, request, env, 201);
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Érvénytelen hozzászólás.' },
+            request,
+            env,
+            400
+          );
+        }
+      }
+
+      // PATCH / DELETE /api/days/:dayId/comments/:commentId
+      const singleCommentMatch = path.match(
+        /^\/api\/days\/([A-Za-z0-9_-]+)\/comments\/(\d+)$/
+      );
+      if (singleCommentMatch) {
+        const dayId = singleCommentMatch[1];
+        const commentId = Number(singleCommentMatch[2]);
+
+        if (request.method === 'PATCH') {
+          const body = (await request.json().catch(() => ({}))) as { body?: string };
+          try {
+            const updated = await updateDayComment(db, dayId, commentId, authUser, body.body || '');
+            if (!updated) {
+              return jsonResponse({ error: 'A hozzászólás nem található.' }, request, env, 404);
+            }
+            return jsonResponse({ comment: updated }, request, env);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Sikertelen szerkesztés.';
+            const status = msg.includes('saját') ? 403 : 400;
+            return jsonResponse({ error: msg }, request, env, status);
+          }
+        }
+
+        if (request.method === 'DELETE') {
+          const outcome = await deleteDayComment(db, dayId, commentId, authUser);
+          if (outcome === 'not_found') {
+            return jsonResponse({ error: 'A hozzászólás nem található.' }, request, env, 404);
+          }
+          if (outcome === 'forbidden') {
+            return jsonResponse(
+              { error: 'Nincs jogosultságod törölni ezt a hozzászólást.' },
+              request,
+              env,
+              403
+            );
+          }
+          return jsonResponse({ ok: true }, request, env);
+        }
+      }
+
+      // --- Admin user management endpoints ---
+      if (path.startsWith('/api/admin/')) {
+        if (!authUser.isAdmin) {
+          return jsonResponse({ error: 'Csak adminisztrátorok számára elérhető.' }, request, env, 403);
+        }
+
+        if (path === '/api/admin/users' && request.method === 'GET') {
+          const users = await listManagedUsers(db, env);
+          return jsonResponse({ users }, request, env);
+        }
+
+        if (path === '/api/admin/users' && request.method === 'POST') {
+          const body = (await request.json().catch(() => ({}))) as { email?: string };
+          try {
+            const user = await addManagedUser(db, env, body.email || '');
+            return jsonResponse({ user }, request, env, 201);
+          } catch (err) {
+            return jsonResponse(
+              { error: err instanceof Error ? err.message : 'Érvénytelen e-mail cím.' },
+              request,
+              env,
+              400
+            );
+          }
+        }
+
+        const adminUserMatch = path.match(/^\/api\/admin\/users\/(\d+)$/);
+        if (adminUserMatch) {
+          const targetId = Number(adminUserMatch[1]);
+
+          if (request.method === 'PATCH') {
+            const body = (await request.json().catch(() => ({}))) as { isAllowed?: boolean };
+            if (typeof body.isAllowed !== 'boolean') {
+              return jsonResponse({ error: 'Hiányzó isAllowed érték.' }, request, env, 400);
+            }
+            try {
+              const user = await setManagedUserAllowed(db, env, targetId, body.isAllowed);
+              if (!user) {
+                return jsonResponse({ error: 'A felhasználó nem található.' }, request, env, 404);
+              }
+              return jsonResponse({ user }, request, env);
+            } catch (err) {
+              return jsonResponse(
+                { error: err instanceof Error ? err.message : 'Sikertelen módosítás.' },
+                request,
+                env,
+                400
+              );
+            }
+          }
+
+          if (request.method === 'DELETE') {
+            try {
+              const deleted = await deleteManagedUser(db, env, targetId);
+              if (!deleted) {
+                return jsonResponse({ error: 'A felhasználó nem található.' }, request, env, 404);
+              }
+              return jsonResponse({ ok: true }, request, env);
+            } catch (err) {
+              return jsonResponse(
+                { error: err instanceof Error ? err.message : 'Sikertelen törlés.' },
+                request,
+                env,
+                400
+              );
+            }
+          }
+        }
+
+        return jsonResponse({ error: 'Nem található admin végpont.' }, request, env, 404);
+      }
+
+      // --- Google Drive read-only endpoints ---
+      const drive = await createDriveClient(env);
 
       // List trips
       if (path === '/api/trips' && request.method === 'GET') {

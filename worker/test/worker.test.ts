@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseDayText } from '../../shared/parser.ts';
 import { parseAllowedEmails, signJwt, verifyJwt } from '../src/auth.ts';
+import { isAdminEmail, MAX_COMMENT_LENGTH, normalizeEmail, validateCommentBody } from '../src/db.ts';
 import { compareHuNatural, isCoverImage, isTextPostFile, sortPhotos } from '../src/drive.ts';
 import type { DriveFile } from '../src/types.ts';
 
@@ -142,4 +143,18 @@ test('isCoverImage, isTextPostFile, BOM stripping, and bullet lists from Google 
   assert.equal(fromDoc.date, '2026.07.14');
   assert.equal(fromDoc.title, 'Róma');
   assert.match(fromDoc.html, /<ul><li>Első pont<\/li><li>Második pont<\/li><\/ul>/);
+});
+
+test('db helpers validate emails, admins, and comment bodies', () => {
+  assert.equal(normalizeEmail('  Anna@Gmail.com '), 'anna@gmail.com');
+  assert.equal(normalizeEmail('invalid-email'), null);
+  assert.equal(normalizeEmail(''), null);
+
+  const env = { ADMIN_EMAILS: 'Gergo@gmail.com, other@example.com' };
+  assert.equal(isAdminEmail('gergo@gmail.com', env), true);
+  assert.equal(isAdminEmail('reader@gmail.com', env), false);
+
+  assert.equal(validateCommentBody('  Szia!  '), 'Szia!');
+  assert.equal(validateCommentBody('   '), null);
+  assert.equal(validateCommentBody('a'.repeat(MAX_COMMENT_LENGTH + 1)), null);
 });

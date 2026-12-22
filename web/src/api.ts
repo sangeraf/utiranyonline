@@ -6,10 +6,68 @@ import {
   DEMO_TRIPS,
   DEMO_USER,
 } from './demoData';
-import type { DayDetail, MediaRef, TripDetail, TripSummary, UserInfo } from './types';
+import type {
+  CommentItem,
+  DayDetail,
+  DayLikesState,
+  DaySocial,
+  ManagedUser,
+  MediaRef,
+  TripDetail,
+  TripSummary,
+  UserInfo,
+} from './types';
 
 const TOKEN_STORAGE_KEY = 'utirany_session_token';
 const MEDIA_TOKEN_STORAGE_KEY = 'utirany_media_token';
+
+// In-memory state for Demo Mode
+const demoLikes = new Map<string, { id: number; name: string; picture: string | null }[]>([
+  ['day-rome-1', [{ id: 2, name: 'Anna', picture: null }]],
+]);
+let demoCommentSeq = 10;
+const demoComments = new Map<string, CommentItem[]>([
+  [
+    'day-rome-1',
+    [
+      {
+        id: 1,
+        dayId: 'day-rome-1',
+        userId: 2,
+        userName: 'Anna',
+        userPicture: null,
+        body: 'Szuper képek lettek a Colosseumról!',
+        createdAt: '2026-07-12T19:15:00.000Z',
+        updatedAt: null,
+        canEdit: false,
+        canDelete: true,
+      },
+    ],
+  ],
+]);
+let demoUserSeq = 3;
+let demoUsers: ManagedUser[] = [
+  {
+    id: 1,
+    email: DEMO_USER.email,
+    name: DEMO_USER.name,
+    picture: null,
+    isAllowed: true,
+    isAdmin: true,
+    createdAt: '2026-07-01T10:00:00.000Z',
+    lastLoginAt: new Date().toISOString(),
+  },
+  {
+    id: 2,
+    email: 'anna@example.com',
+    name: 'Anna',
+    picture: null,
+    isAllowed: true,
+    isAdmin: false,
+    createdAt: '2026-07-02T12:00:00.000Z',
+    lastLoginAt: '2026-07-12T19:10:00.000Z',
+  },
+];
 
 export class ApiError extends Error {
   readonly status: number;
@@ -132,6 +190,182 @@ export async function fetchDayDetail(
   return apiFetch<DayDetail>(
     `/api/trips/${encodeURIComponent(tripId)}/days/${encodeURIComponent(dayId)}${refresh ? '?refresh=1' : ''}`
   );
+}
+
+export async function fetchDaySocial(dayId: string): Promise<DaySocial> {
+  if (CONFIG.demoMode) {
+    const users = demoLikes.get(dayId) || [];
+    return {
+      likes: {
+        count: users.length,
+        likedByMe: users.some((u) => u.id === 1),
+        users: [...users],
+      },
+      comments: [...(demoComments.get(dayId) || [])],
+      views: [
+        {
+          id: 2,
+          name: 'Anna',
+          email: 'anna@example.com',
+          picture: null,
+          firstSeenAt: '2026-07-12T19:10:00.000Z',
+          lastSeenAt: '2026-07-12T19:20:00.000Z',
+        },
+      ],
+    };
+  }
+  return apiFetch<DaySocial>(`/api/days/${encodeURIComponent(dayId)}/social`);
+}
+
+export async function toggleDayLike(dayId: string): Promise<DayLikesState> {
+  if (CONFIG.demoMode) {
+    const list = [...(demoLikes.get(dayId) || [])];
+    const idx = list.findIndex((u) => u.id === 1);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    } else {
+      list.push({ id: 1, name: DEMO_USER.name, picture: null });
+    }
+    demoLikes.set(dayId, list);
+    return {
+      count: list.length,
+      likedByMe: list.some((u) => u.id === 1),
+      users: list,
+    };
+  }
+  const res = await apiFetch<{ likes: DayLikesState }>(
+    `/api/days/${encodeURIComponent(dayId)}/like`,
+    { method: 'POST' }
+  );
+  return res.likes;
+}
+
+export async function addDayComment(dayId: string, body: string): Promise<CommentItem> {
+  if (CONFIG.demoMode) {
+    const trimmed = body.trim();
+    if (!trimmed) throw new ApiError('Üres hozzászólás.', 400);
+    const item: CommentItem = {
+      id: ++demoCommentSeq,
+      dayId,
+      userId: 1,
+      userName: DEMO_USER.name,
+      userPicture: null,
+      body: trimmed,
+      createdAt: new Date().toISOString(),
+      updatedAt: null,
+      canEdit: true,
+      canDelete: true,
+    };
+    const list = [...(demoComments.get(dayId) || []), item];
+    demoComments.set(dayId, list);
+    return item;
+  }
+  const res = await apiFetch<{ comment: CommentItem }>(
+    `/api/days/${encodeURIComponent(dayId)}/comments`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ body }),
+    }
+  );
+  return res.comment;
+}
+
+export async function editDayComment(
+  dayId: string,
+  commentId: number,
+  body: string
+): Promise<CommentItem> {
+  if (CONFIG.demoMode) {
+    const list = demoComments.get(dayId) || [];
+    const target = list.find((c) => c.id === commentId);
+    if (!target) throw new ApiError('A hozzászólás nem található.', 404);
+    target.body = body.trim();
+    target.updatedAt = new Date().toISOString();
+    return { ...target };
+  }
+  const res = await apiFetch<{ comment: CommentItem }>(
+    `/api/days/${encodeURIComponent(dayId)}/comments/${commentId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ body }),
+    }
+  );
+  return res.comment;
+}
+
+export async function deleteDayComment(dayId: string, commentId: number): Promise<void> {
+  if (CONFIG.demoMode) {
+    const list = (demoComments.get(dayId) || []).filter((c) => c.id !== commentId);
+    demoComments.set(dayId, list);
+    return;
+  }
+  await apiFetch<{ ok: boolean }>(
+    `/api/days/${encodeURIComponent(dayId)}/comments/${commentId}`,
+    { method: 'DELETE' }
+  );
+}
+
+export async function fetchAdminUsers(): Promise<ManagedUser[]> {
+  if (CONFIG.demoMode) {
+    return [...demoUsers];
+  }
+  const res = await apiFetch<{ users: ManagedUser[] }>('/api/admin/users');
+  return res.users;
+}
+
+export async function addAdminUser(email: string): Promise<ManagedUser> {
+  if (CONFIG.demoMode) {
+    const clean = email.trim().toLowerCase();
+    const existing = demoUsers.find((u) => u.email === clean);
+    if (existing) {
+      existing.isAllowed = true;
+      return { ...existing };
+    }
+    const created: ManagedUser = {
+      id: ++demoUserSeq,
+      email: clean,
+      name: '',
+      picture: null,
+      isAllowed: true,
+      isAdmin: false,
+      createdAt: new Date().toISOString(),
+      lastLoginAt: null,
+    };
+    demoUsers = [created, ...demoUsers];
+    return created;
+  }
+  const res = await apiFetch<{ user: ManagedUser }>('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+  return res.user;
+}
+
+export async function setAdminUserAllowed(
+  userId: number,
+  isAllowed: boolean
+): Promise<ManagedUser> {
+  if (CONFIG.demoMode) {
+    const target = demoUsers.find((u) => u.id === userId);
+    if (!target) throw new ApiError('Nem található.', 404);
+    target.isAllowed = isAllowed;
+    return { ...target };
+  }
+  const res = await apiFetch<{ user: ManagedUser }>(`/api/admin/users/${userId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ isAllowed }),
+  });
+  return res.user;
+}
+
+export async function deleteAdminUser(userId: number): Promise<void> {
+  if (CONFIG.demoMode) {
+    demoUsers = demoUsers.filter((u) => u.id !== userId);
+    return;
+  }
+  await apiFetch<{ ok: boolean }>(`/api/admin/users/${userId}`, {
+    method: 'DELETE',
+  });
 }
 
 export function mediaUrl(ref: MediaRef, size: 'thumb' | 'full'): string {

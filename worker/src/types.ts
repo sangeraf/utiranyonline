@@ -5,12 +5,69 @@ export interface Env {
   ADMIN_EMAILS?: string;
   GOOGLE_SERVICE_ACCOUNT_JSON: string;
   SESSION_SECRET: string;
+  DB?: D1Database;
 }
 
 export interface UserInfo {
   email: string;
   name: string;
   picture?: string;
+}
+
+export interface AuthUser extends UserInfo {
+  id: number;
+  isAdmin: boolean;
+}
+
+export interface ManagedUser {
+  id: number;
+  email: string;
+  name: string;
+  picture: string | null;
+  isAllowed: boolean;
+  isAdmin: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface LikeUser {
+  id: number;
+  name: string;
+  picture: string | null;
+}
+
+export interface DayLikesState {
+  count: number;
+  likedByMe: boolean;
+  users: LikeUser[];
+}
+
+export interface CommentItem {
+  id: number;
+  dayId: string;
+  userId: number;
+  userName: string;
+  userPicture: string | null;
+  body: string;
+  createdAt: string;
+  updatedAt: string | null;
+  canEdit: boolean;
+  canDelete: boolean;
+}
+
+export interface ViewUser {
+  id: number;
+  name: string;
+  email: string;
+  picture: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface DaySocial {
+  likes: DayLikesState;
+  comments: CommentItem[];
+  views: ViewUser[] | null;
 }
 
 export interface DriveFile {

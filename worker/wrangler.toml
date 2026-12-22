@@ -9,6 +9,11 @@ GOOGLE_CLIENT_ID = "946212060279-ehvih9fsqi6s401l3mb7b4off4m0gfp9.apps.googleuse
 ALLOWED_ORIGIN = "https://sangeraf.github.io"
 ADMIN_EMAILS = "santagergelypeter@gmail.com"
 
+[[d1_databases]]
+binding = "DB"
+database_name = "utiranyonline-db"
+database_id = "c4ac15d3-faf6-47d6-9a15-3b36e08ec5ea"
+
 # Secrets (set via `npx wrangler secret put <NAME>`):
 # - GOOGLE_SERVICE_ACCOUNT_JSON : full JSON content of your Google Service Account key file
 # - SESSION_SECRET              : random 32+ char secret string for signing session tokens
