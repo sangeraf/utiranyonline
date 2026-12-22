@@ -1308,6 +1308,103 @@ button {
   color: #ffffff;
 }
 
+.notify-prefs {
+  margin-top: 2rem;
+}
+
+.account-section-title {
+  margin: 0 0 0.25rem;
+  font-family: var(--font-serif);
+  font-size: 1.35rem;
+  font-weight: 600;
+}
+
+.account-section-desc {
+  margin: 0 0 1rem;
+  color: var(--ink-muted);
+  font-size: 0.9rem;
+}
+
+.notify-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.95rem 1.15rem;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.toggle-text strong {
+  font-size: 0.95rem;
+}
+
+.toggle-text span {
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+}
+
+.notify-checkbox {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.publish-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  padding: 0.95rem 1.15rem;
+  margin-bottom: 1.25rem;
+  border-radius: 12px;
+  background: #fdf8ee;
+  border: 1px solid #ead8b5;
+}
+
+.publish-box-done {
+  background: #edf6f0;
+  border-color: #c2decb;
+}
+
+.publish-box-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.publish-box-info strong {
+  font-size: 0.95rem;
+}
+
+.publish-box-info span {
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+}
+
+.publish-status-note {
+  width: 100%;
+  font-size: 0.82rem;
+  color: #1e6036;
+}
+
 .btn-danger-outline {
   color: var(--danger);
   border-color: #ebc2c2;

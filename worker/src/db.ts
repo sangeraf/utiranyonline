@@ -2,6 +2,7 @@ import type {
   AuthUser,
   CommentItem,
   DayLikesState,
+  DayNotificationInfo,
   DaySocial,
   Env,
   FacebookUserInfo,
@@ -21,6 +22,9 @@ interface UserRow {
   access_requested_at: string | null;
   facebook_id: string | null;
   facebook_name: string | null;
+  notify_new_posts: number;
+  notify_comment_replies: number;
+  notify_all_comments: number;
   created_at: string;
   last_login_at: string | null;
 }
@@ -60,6 +64,7 @@ interface ViewJoinRow {
 
 let userColumnsReady = false;
 let replyColumnReady = false;
+let notificationsTableReady = false;
 
 async function ensureUserColumns(db: D1Database): Promise<void> {
   if (userColumnsReady) return;
@@ -77,12 +82,41 @@ async function ensureUserColumns(db: D1Database): Promise<void> {
   if (!cols.has('facebook_name')) {
     await db.prepare('ALTER TABLE users ADD COLUMN facebook_name TEXT').run();
   }
+  if (!cols.has('notify_new_posts')) {
+    await db.prepare('ALTER TABLE users ADD COLUMN notify_new_posts INTEGER NOT NULL DEFAULT 0').run();
+  }
+  if (!cols.has('notify_comment_replies')) {
+    await db
+      .prepare('ALTER TABLE users ADD COLUMN notify_comment_replies INTEGER NOT NULL DEFAULT 0')
+      .run();
+  }
+  if (!cols.has('notify_all_comments')) {
+    await db
+      .prepare('ALTER TABLE users ADD COLUMN notify_all_comments INTEGER NOT NULL DEFAULT 0')
+      .run();
+  }
   await db
     .prepare(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_facebook_id ON users(facebook_id) WHERE facebook_id IS NOT NULL'
     )
     .run();
   userColumnsReady = true;
+}
+
+async function ensureNotificationsTable(db: D1Database): Promise<void> {
+  if (notificationsTableReady) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS day_notifications (
+        day_id TEXT PRIMARY KEY,
+        published_at TEXT NOT NULL,
+        published_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        fb_post_id TEXT,
+        emails_sent INTEGER NOT NULL DEFAULT 0
+      )`
+    )
+    .run();
+  notificationsTableReady = true;
 }
 
 async function ensureReplyColumn(db: D1Database): Promise<void> {
@@ -156,6 +190,9 @@ function toAuthUser(row: UserRow, superAdmins: Set<string>, fallback?: UserInfo)
     hasGoogle: !isSyntheticFacebookEmail(email),
     hasFacebook: Boolean(row.facebook_id),
     facebookName: row.facebook_name ?? null,
+    notifyNewPosts: row.notify_new_posts === 1,
+    notifyCommentReplies: row.notify_comment_replies === 1,
+    notifyAllComments: row.notify_all_comments === 1,
   };
 }
 
@@ -949,6 +986,167 @@ export async function getUserComments(
   }));
 }
 
+export async function updateUserNotificationPrefs(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  actor: AuthUser,
+  prefs: {
+    notifyNewPosts?: boolean;
+    notifyCommentReplies?: boolean;
+    notifyAllComments?: boolean;
+  }
+): Promise<AuthUser> {
+  await ensureUserColumns(db);
+  const existing = await db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .bind(actor.id)
+    .first<UserRow>();
+  if (!existing) {
+    throw new Error('A felhasználó nem található.');
+  }
+
+  const nextNewPosts =
+    typeof prefs.notifyNewPosts === 'boolean'
+      ? prefs.notifyNewPosts
+        ? 1
+        : 0
+      : existing.notify_new_posts;
+  const nextReplies =
+    typeof prefs.notifyCommentReplies === 'boolean'
+      ? prefs.notifyCommentReplies
+        ? 1
+        : 0
+      : existing.notify_comment_replies;
+  const nextAllComments =
+    actor.isAdmin && typeof prefs.notifyAllComments === 'boolean'
+      ? prefs.notifyAllComments
+        ? 1
+        : 0
+      : existing.notify_all_comments;
+
+  const updated = await db
+    .prepare(
+      `UPDATE users
+       SET notify_new_posts = ?, notify_comment_replies = ?, notify_all_comments = ?
+       WHERE id = ?
+       RETURNING *`
+    )
+    .bind(nextNewPosts, nextReplies, nextAllComments, actor.id)
+    .first<UserRow>();
+
+  return toAuthUser(updated || existing, getAdminEmailSet(env));
+}
+
+export async function getDayNotification(
+  db: D1Database,
+  dayId: string
+): Promise<DayNotificationInfo | null> {
+  await ensureNotificationsTable(db);
+  const row = await db
+    .prepare('SELECT published_at, fb_post_id, emails_sent FROM day_notifications WHERE day_id = ?')
+    .bind(dayId)
+    .first<{ published_at: string; fb_post_id: string | null; emails_sent: number }>();
+  if (!row) return null;
+  return {
+    publishedAt: row.published_at,
+    fbPostId: row.fb_post_id,
+    emailsSent: Number(row.emails_sent || 0),
+  };
+}
+
+export async function recordDayNotification(
+  db: D1Database,
+  dayId: string,
+  publishedBy: number,
+  fbPostId: string | null,
+  emailsSent: number
+): Promise<DayNotificationInfo> {
+  await ensureNotificationsTable(db);
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO day_notifications (day_id, published_at, published_by, fb_post_id, emails_sent)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(day_id) DO UPDATE SET
+         published_at = excluded.published_at,
+         published_by = excluded.published_by,
+         fb_post_id = COALESCE(excluded.fb_post_id, day_notifications.fb_post_id),
+         emails_sent = excluded.emails_sent`
+    )
+    .bind(dayId, now, publishedBy, fbPostId, emailsSent)
+    .run();
+  return { publishedAt: now, fbPostId, emailsSent };
+}
+
+export async function getNewPostSubscriberEmails(db: D1Database): Promise<string[]> {
+  await ensureUserColumns(db);
+  const res = await db
+    .prepare('SELECT email FROM users WHERE is_allowed = 1 AND notify_new_posts = 1')
+    .all<{ email: string }>();
+  return (res.results || [])
+    .map((r) => r.email.trim().toLowerCase())
+    .filter((e) => e && !isSyntheticFacebookEmail(e));
+}
+
+export async function getCommentReplyRecipient(
+  db: D1Database,
+  parentCommentId: number,
+  excludeUserId: number
+): Promise<{ email: string; body: string } | null> {
+  await ensureUserColumns(db);
+  const row = await db
+    .prepare(
+      `SELECT u.id, u.email, u.is_allowed, u.notify_comment_replies, c.body
+       FROM day_comments c
+       JOIN users u ON u.id = c.user_id
+       WHERE c.id = ?`
+    )
+    .bind(parentCommentId)
+    .first<{
+      id: number;
+      email: string;
+      is_allowed: number;
+      notify_comment_replies: number;
+      body: string;
+    }>();
+
+  if (!row) return null;
+  if (row.id === excludeUserId) return null;
+  if (row.is_allowed !== 1 || row.notify_comment_replies !== 1) return null;
+  const email = row.email.trim().toLowerCase();
+  if (!email || isSyntheticFacebookEmail(email)) return null;
+  return { email, body: row.body };
+}
+
+export async function getAdminCommentSubscriberEmails(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  excludeUserId: number
+): Promise<string[]> {
+  await ensureUserColumns(db);
+  const superAdmins = getAdminEmailSet(env);
+  const res = await db
+    .prepare('SELECT id, email, is_allowed, is_admin, notify_all_comments FROM users WHERE notify_all_comments = 1')
+    .all<{
+      id: number;
+      email: string;
+      is_allowed: number;
+      is_admin: number;
+      notify_all_comments: number;
+    }>();
+
+  return (res.results || [])
+    .filter((r) => {
+      if (r.id === excludeUserId) return false;
+      const email = r.email.trim().toLowerCase();
+      if (!email || isSyntheticFacebookEmail(email)) return false;
+      const isSuper = superAdmins.has(email);
+      const isAdmin = isSuper || (r.is_admin === 1 && r.is_allowed === 1);
+      return isAdmin;
+    })
+    .map((r) => r.email.trim().toLowerCase());
+}
+
 export async function getDaySocial(
   db: D1Database,
   env: Pick<Env, 'ADMIN_EMAILS'>,
@@ -956,10 +1154,11 @@ export async function getDaySocial(
   currentUser: AuthUser
 ): Promise<DaySocial> {
   await recordDayView(db, dayId, currentUser);
-  const [likes, comments, views] = await Promise.all([
+  const [likes, comments, views, notification] = await Promise.all([
     getDayLikes(db, dayId, currentUser.id),
     getDayComments(db, dayId, currentUser),
     currentUser.isAdmin ? getDayViews(db, env, dayId) : Promise.resolve(null),
+    currentUser.isAdmin ? getDayNotification(db, dayId) : Promise.resolve(undefined),
   ]);
-  return { likes, comments, views };
+  return { likes, comments, views, ...(currentUser.isAdmin ? { notification } : {}) };
 }

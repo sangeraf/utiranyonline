@@ -36,6 +36,9 @@ export const DEMO_USER: UserInfo = {
   hasGoogle: true,
   hasFacebook: false,
   facebookName: null,
+  notifyNewPosts: true,
+  notifyCommentReplies: true,
+  notifyAllComments: false,
   pendingRequestsCount: 1,
 };
 

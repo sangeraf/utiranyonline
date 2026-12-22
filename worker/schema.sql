@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS users (
   access_requested_at TEXT,
   facebook_id TEXT,
   facebook_name TEXT,
+  notify_new_posts INTEGER NOT NULL DEFAULT 0,
+  notify_comment_replies INTEGER NOT NULL DEFAULT 0,
+  notify_all_comments INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   last_login_at TEXT
 );
@@ -47,3 +50,11 @@ CREATE TABLE IF NOT EXISTS day_views (
 );
 
 CREATE INDEX IF NOT EXISTS idx_day_views_day_id ON day_views(day_id, last_seen_at);
+
+CREATE TABLE IF NOT EXISTS day_notifications (
+  day_id TEXT PRIMARY KEY,
+  published_at TEXT NOT NULL,
+  published_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  fb_post_id TEXT,
+  emails_sent INTEGER NOT NULL DEFAULT 0
+);

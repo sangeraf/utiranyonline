@@ -4,6 +4,14 @@ import { parseDayText } from '../../shared/parser.ts';
 import { parseAllowedEmails, signJwt, verifyJwt } from '../src/auth.ts';
 import { isAdminEmail, MAX_COMMENT_LENGTH, normalizeEmail, validateCommentBody } from '../src/db.ts';
 import { compareHuNatural, isCoverImage, isTextPostFile, sortPhotos } from '../src/drive.ts';
+import {
+  buildAdminNewCommentEmail,
+  buildCommentReplyEmail,
+  buildDayPostUrl,
+  buildNewPostEmail,
+  postToFacebookPage,
+  sendEmailViaWebhook,
+} from '../src/notifications.ts';
 import type { DriveFile } from '../src/types.ts';
 
 test('parseDayText extracts metadata, title, sections, subsections, inline styles, and lists', () => {
@@ -168,4 +176,55 @@ test('db helpers validate emails, admins, and comment bodies', () => {
   assert.equal(validateCommentBody('  Szia!  '), 'Szia!');
   assert.equal(validateCommentBody('   '), null);
   assert.equal(validateCommentBody('a'.repeat(MAX_COMMENT_LENGTH + 1)), null);
+});
+
+test('notification helpers build links, emails, and skip unconfigured channels safely', async () => {
+  const url = buildDayPostUrl(
+    { SITE_URL: 'https://sangeraf.github.io/utiranyonline' },
+    'trip-1',
+    'day-1',
+    42
+  );
+  assert.equal(
+    url,
+    'https://sangeraf.github.io/utiranyonline/#/utazas/trip-1/nap/day-1?comment=42'
+  );
+
+  const postMail = buildNewPostEmail({
+    to: 'reader@example.com',
+    tripTitle: 'Olaszország',
+    dayTitle: '1. nap – Róma',
+    dayDate: '2026.07.12',
+    url,
+  });
+  assert.match(postMail.subject, /Róma/);
+  assert.match(postMail.html, /https:\/\/sangeraf\.github\.io\/utiranyonline\//);
+
+  const replyMail = buildCommentReplyEmail({
+    to: 'author@example.com',
+    authorName: 'Anna',
+    tripTitle: 'Olaszország',
+    dayTitle: '1. nap – Róma',
+    originalBody: 'Milyen volt a kávé?',
+    replyBody: 'Szuper lett!',
+    url,
+  });
+  assert.match(replyMail.subject, /Anna válaszolt/);
+
+  const adminMail = buildAdminNewCommentEmail({
+    to: 'admin@example.com',
+    authorName: 'Péter',
+    commentBody: 'Nagyon jó képek!',
+    tripTitle: 'Olaszország',
+    dayTitle: '1. nap – Róma',
+    url,
+  });
+  assert.match(adminMail.subject, /Új hozzászólás/);
+
+  const fbResult = await postToFacebookPage({}, 'Test', url);
+  assert.equal(fbResult.posted, false);
+  assert.equal(fbResult.skipped, true);
+
+  const emailSent = await sendEmailViaWebhook({}, postMail);
+  assert.equal(emailSent, false);
 });

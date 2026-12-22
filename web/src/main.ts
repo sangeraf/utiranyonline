@@ -481,7 +481,13 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
 
   const socialRoot = container.querySelector('#day-social-root') as HTMLElement | null;
   if (socialRoot) {
-    void mountDaySocial(socialRoot, day.id, highlightCommentId);
+    void mountDaySocial(
+      socialRoot,
+      day.id,
+      day.tripId,
+      Boolean(currentUser?.isAdmin),
+      highlightCommentId
+    );
   }
 }
 

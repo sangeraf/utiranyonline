@@ -7,6 +7,9 @@ export interface UserInfo {
   hasGoogle?: boolean;
   hasFacebook?: boolean;
   facebookName?: string | null;
+  notifyNewPosts?: boolean;
+  notifyCommentReplies?: boolean;
+  notifyAllComments?: boolean;
   pendingRequestsCount?: number;
 }
 
@@ -84,10 +87,27 @@ export interface UserCommentItem {
   updatedAt: string | null;
 }
 
+export interface DayNotificationInfo {
+  publishedAt: string;
+  fbPostId: string | null;
+  emailsSent: number;
+}
+
+export interface PublishDayResult {
+  notification: DayNotificationInfo;
+  fbPosted: boolean;
+  fbSkipped: boolean;
+  fbError: string | null;
+  emailsSent: number;
+  emailsFailed: number;
+  emailConfigured: boolean;
+}
+
 export interface DaySocial {
   likes: DayLikesState;
   comments: CommentItem[];
   views: ViewUser[] | null;
+  notification?: DayNotificationInfo | null;
 }
 
 export interface MediaRef {

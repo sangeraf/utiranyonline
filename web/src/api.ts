@@ -10,9 +10,11 @@ import type {
   CommentItem,
   DayDetail,
   DayLikesState,
+  DayNotificationInfo,
   DaySocial,
   ManagedUser,
   MediaRef,
+  PublishDayResult,
   TripDetail,
   TripSummary,
   UserCommentItem,
@@ -241,6 +243,51 @@ export async function unlinkGoogleAccount(): Promise<UserInfo> {
   return res.user;
 }
 
+export async function updateNotificationPrefs(prefs: {
+  notifyNewPosts?: boolean;
+  notifyCommentReplies?: boolean;
+  notifyAllComments?: boolean;
+}): Promise<UserInfo> {
+  if (CONFIG.demoMode) {
+    if (typeof prefs.notifyNewPosts === 'boolean') DEMO_USER.notifyNewPosts = prefs.notifyNewPosts;
+    if (typeof prefs.notifyCommentReplies === 'boolean') {
+      DEMO_USER.notifyCommentReplies = prefs.notifyCommentReplies;
+    }
+    if (typeof prefs.notifyAllComments === 'boolean') {
+      DEMO_USER.notifyAllComments = prefs.notifyAllComments;
+    }
+    return { ...DEMO_USER };
+  }
+  const res = await apiFetch<{ user: UserInfo }>('/api/me/notifications', {
+    method: 'PATCH',
+    body: JSON.stringify(prefs),
+  });
+  return res.user;
+}
+
+export async function publishDayPost(tripId: string, dayId: string): Promise<PublishDayResult> {
+  if (CONFIG.demoMode) {
+    const notification: DayNotificationInfo = {
+      publishedAt: new Date().toISOString(),
+      fbPostId: 'demo_fb_post_1',
+      emailsSent: 2,
+    };
+    return {
+      notification,
+      fbPosted: true,
+      fbSkipped: false,
+      fbError: null,
+      emailsSent: 2,
+      emailsFailed: 0,
+      emailConfigured: true,
+    };
+  }
+  return apiFetch<PublishDayResult>(
+    `/api/admin/trips/${encodeURIComponent(tripId)}/days/${encodeURIComponent(dayId)}/publish`,
+    { method: 'POST' }
+  );
+}
+
 export async function fetchCurrentUser(refresh = false): Promise<UserInfo> {
   if (CONFIG.demoMode) {
     if (!getSessionToken()) {
@@ -373,7 +420,8 @@ export async function toggleDayLike(dayId: string): Promise<DayLikesState> {
 export async function addDayComment(
   dayId: string,
   body: string,
-  replyToId: number | null = null
+  replyToId: number | null = null,
+  tripId?: string
 ): Promise<CommentItem> {
   if (CONFIG.demoMode) {
     const trimmed = body.trim();
@@ -402,7 +450,7 @@ export async function addDayComment(
     `/api/days/${encodeURIComponent(dayId)}/comments`,
     {
       method: 'POST',
-      body: JSON.stringify({ body, replyToId }),
+      body: JSON.stringify({ body, replyToId, tripId }),
     }
   );
   return res.comment;

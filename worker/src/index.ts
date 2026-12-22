@@ -15,8 +15,12 @@ import {
   deleteManagedUser,
   ensureUserOnFacebookLogin,
   ensureUserOnLogin,
+  getAdminCommentSubscriberEmails,
   getAuthorizedUser,
+  getCommentReplyRecipient,
+  getDayNotification,
   getDaySocial,
+  getNewPostSubscriberEmails,
   getUserComments,
   getUserSeenDayIds,
   hasPendingAccessRequest,
@@ -24,12 +28,23 @@ import {
   linkGoogleToUser,
   listManagedUsers,
   makeSyntheticFacebookEmail,
+  recordDayNotification,
   toggleDayLike,
   unlinkFacebookFromUser,
   unlinkGoogleFromUser,
   updateDayComment,
   updateManagedUser,
+  updateUserNotificationPrefs,
 } from './db';
+import {
+  buildAdminNewCommentEmail,
+  buildCommentReplyEmail,
+  buildDayPostUrl,
+  buildNewPostEmail,
+  postToFacebookPage,
+  sendEmailsBatch,
+  type EmailMessage,
+} from './notifications';
 import {
   compareHuNatural,
   DriveClient,
@@ -42,6 +57,7 @@ import {
   sortPhotos,
 } from './drive';
 import type {
+  AuthUser,
   DayDetail,
   DaySummary,
   DriveFile,
@@ -51,6 +67,23 @@ import type {
   TripSummary,
   UserCommentItem,
 } from './types';
+
+function serializeAuthUser(user: AuthUser, pendingRequestsCount: number) {
+  return {
+    email: user.email,
+    name: user.name,
+    picture: user.picture,
+    isAdmin: user.isAdmin,
+    isSuperAdmin: user.isSuperAdmin,
+    hasGoogle: user.hasGoogle,
+    hasFacebook: user.hasFacebook,
+    facebookName: user.facebookName,
+    notifyNewPosts: user.notifyNewPosts,
+    notifyCommentReplies: user.notifyCommentReplies,
+    notifyAllComments: user.notifyAllComments,
+    pendingRequestsCount,
+  };
+}
 
 interface CachedTripEntry extends TripSummary {
   days: Array<{ id: string; folderName: string }>;
@@ -378,17 +411,7 @@ export default {
           {
             token,
             mediaToken,
-            user: {
-              email: authUser.email,
-              name: authUser.name,
-              picture: authUser.picture,
-              isAdmin: authUser.isAdmin,
-              isSuperAdmin: authUser.isSuperAdmin,
-              hasGoogle: authUser.hasGoogle,
-              hasFacebook: authUser.hasFacebook,
-              facebookName: authUser.facebookName,
-              pendingRequestsCount,
-            },
+            user: serializeAuthUser(authUser, pendingRequestsCount),
           },
           request,
           env
@@ -473,17 +496,7 @@ export default {
           {
             token,
             mediaToken,
-            user: {
-              email: authUser.email,
-              name: authUser.name,
-              picture: authUser.picture,
-              isAdmin: authUser.isAdmin,
-              isSuperAdmin: authUser.isSuperAdmin,
-              hasGoogle: authUser.hasGoogle,
-              hasFacebook: authUser.hasFacebook,
-              facebookName: authUser.facebookName,
-              pendingRequestsCount,
-            },
+            user: serializeAuthUser(authUser, pendingRequestsCount),
           },
           request,
           env
@@ -610,19 +623,25 @@ export default {
         ]);
         return jsonResponse(
           {
-            user: {
-              email: authUser.email,
-              name: authUser.name,
-              picture: authUser.picture,
-              isAdmin: authUser.isAdmin,
-              isSuperAdmin: authUser.isSuperAdmin,
-              hasGoogle: authUser.hasGoogle,
-              hasFacebook: authUser.hasFacebook,
-              facebookName: authUser.facebookName,
-              pendingRequestsCount,
-            },
+            user: serializeAuthUser(authUser, pendingRequestsCount),
             mediaToken,
           },
+          request,
+          env
+        );
+      }
+
+      // Notification preferences update
+      if (path === '/api/me/notifications' && request.method === 'PATCH') {
+        const body = (await request.json().catch(() => ({}))) as {
+          notifyNewPosts?: boolean;
+          notifyCommentReplies?: boolean;
+          notifyAllComments?: boolean;
+        };
+        const updated = await updateUserNotificationPrefs(db, env, authUser, body);
+        const pendingRequestsCount = updated.isAdmin ? await countPendingRequests(db) : 0;
+        return jsonResponse(
+          { user: serializeAuthUser(updated, pendingRequestsCount) },
           request,
           env
         );
@@ -651,19 +670,7 @@ export default {
           const updated = await linkFacebookToUser(db, env, authUser.id, fbUser);
           const pendingRequestsCount = updated.isAdmin ? await countPendingRequests(db) : 0;
           return jsonResponse(
-            {
-              user: {
-                email: updated.email,
-                name: updated.name,
-                picture: updated.picture,
-                isAdmin: updated.isAdmin,
-                isSuperAdmin: updated.isSuperAdmin,
-                hasGoogle: updated.hasGoogle,
-                hasFacebook: updated.hasFacebook,
-                facebookName: updated.facebookName,
-                pendingRequestsCount,
-              },
-            },
+            { user: serializeAuthUser(updated, pendingRequestsCount) },
             request,
             env
           );
@@ -679,19 +686,7 @@ export default {
           const updated = await unlinkFacebookFromUser(db, env, authUser.id);
           const pendingRequestsCount = updated.isAdmin ? await countPendingRequests(db) : 0;
           return jsonResponse(
-            {
-              user: {
-                email: updated.email,
-                name: updated.name,
-                picture: updated.picture,
-                isAdmin: updated.isAdmin,
-                isSuperAdmin: updated.isSuperAdmin,
-                hasGoogle: updated.hasGoogle,
-                hasFacebook: updated.hasFacebook,
-                facebookName: updated.facebookName,
-                pendingRequestsCount,
-              },
-            },
+            { user: serializeAuthUser(updated, pendingRequestsCount) },
             request,
             env
           );
@@ -732,17 +727,7 @@ export default {
             {
               token,
               mediaToken,
-              user: {
-                email: updated.email,
-                name: updated.name,
-                picture: updated.picture,
-                isAdmin: updated.isAdmin,
-                isSuperAdmin: updated.isSuperAdmin,
-                hasGoogle: updated.hasGoogle,
-                hasFacebook: updated.hasFacebook,
-                facebookName: updated.facebookName,
-                pendingRequestsCount,
-              },
+              user: serializeAuthUser(updated, pendingRequestsCount),
             },
             request,
             env
@@ -776,17 +761,7 @@ export default {
             {
               token,
               mediaToken,
-              user: {
-                email: updated.email,
-                name: updated.name,
-                picture: updated.picture,
-                isAdmin: updated.isAdmin,
-                isSuperAdmin: updated.isSuperAdmin,
-                hasGoogle: updated.hasGoogle,
-                hasFacebook: updated.hasFacebook,
-                facebookName: updated.facebookName,
-                pendingRequestsCount,
-              },
+              user: serializeAuthUser(updated, pendingRequestsCount),
             },
             request,
             env
@@ -826,6 +801,7 @@ export default {
         const body = (await request.json().catch(() => ({}))) as {
           body?: string;
           replyToId?: number | null;
+          tripId?: string;
         };
         try {
           const comment = await createDayComment(
@@ -835,6 +811,110 @@ export default {
             body.body || '',
             body.replyToId ?? null
           );
+
+          // Dispatch reply + admin email notifications asynchronously
+          if (env.EMAIL_WEBHOOK_URL?.trim()) {
+            const tripIdHint = typeof body.tripId === 'string' ? body.tripId.trim() : '';
+            ctx.waitUntil(
+              (async () => {
+                try {
+                  const [replyRecipient, adminEmails] = await Promise.all([
+                    comment.replyTo
+                      ? getCommentReplyRecipient(db, comment.replyTo.id, authUser.id)
+                      : Promise.resolve(null),
+                    getAdminCommentSubscriberEmails(db, env, authUser.id),
+                  ]);
+
+                  if (!replyRecipient && adminEmails.length === 0) return;
+
+                  let resolvedTripId = tripIdHint;
+                  let tripTitle: string | null = null;
+                  let dayTitle = 'Bejegyzés';
+
+                  try {
+                    const drive = await createDriveClient(env);
+                    if (!resolvedTripId) {
+                      const cachedTrips = await withEdgeCache(
+                        `trips-v2/${env.DRIVE_ROOT_FOLDER_ID}`,
+                        DATA_CACHE_TTL_SECONDS,
+                        false,
+                        ctx,
+                        () => buildTrips(drive, env.DRIVE_ROOT_FOLDER_ID)
+                      );
+                      for (const t of cachedTrips) {
+                        const found = t.days.find((d) => d.id === dayId);
+                        if (found) {
+                          resolvedTripId = t.id;
+                          tripTitle = t.title;
+                          dayTitle = found.folderName;
+                          break;
+                        }
+                      }
+                    }
+                    if (resolvedTripId) {
+                      const detail = await withEdgeCache(
+                        `day/${env.DRIVE_ROOT_FOLDER_ID}/${resolvedTripId}/${dayId}`,
+                        DATA_CACHE_TTL_SECONDS,
+                        false,
+                        ctx,
+                        () => buildDayDetail(drive, env.DRIVE_ROOT_FOLDER_ID, resolvedTripId, dayId)
+                      );
+                      if (detail) {
+                        tripTitle = detail.tripTitle;
+                        dayTitle = detail.title;
+                      }
+                    }
+                  } catch (err) {
+                    console.error('Failed to resolve day title for comment notification:', err);
+                  }
+
+                  const postUrl = resolvedTripId
+                    ? buildDayPostUrl(env, resolvedTripId, dayId, comment.id)
+                    : buildDayPostUrl(env, '', dayId, comment.id);
+
+                  const messages: EmailMessage[] = [];
+                  const sentTo = new Set<string>();
+
+                  if (replyRecipient) {
+                    sentTo.add(replyRecipient.email);
+                    messages.push(
+                      buildCommentReplyEmail({
+                        to: replyRecipient.email,
+                        authorName: comment.userName,
+                        tripTitle,
+                        dayTitle,
+                        originalBody: replyRecipient.body,
+                        replyBody: comment.body,
+                        url: postUrl,
+                      })
+                    );
+                  }
+
+                  for (const adminEmail of adminEmails) {
+                    if (sentTo.has(adminEmail)) continue;
+                    sentTo.add(adminEmail);
+                    messages.push(
+                      buildAdminNewCommentEmail({
+                        to: adminEmail,
+                        authorName: comment.userName,
+                        tripTitle,
+                        dayTitle,
+                        commentBody: comment.body,
+                        url: postUrl,
+                      })
+                    );
+                  }
+
+                  if (messages.length > 0) {
+                    await sendEmailsBatch(env, messages);
+                  }
+                } catch (err) {
+                  console.error('Comment notification error:', err);
+                }
+              })()
+            );
+          }
+
           return jsonResponse({ comment }, request, env, 201);
         } catch (err) {
           return jsonResponse(
@@ -886,10 +966,82 @@ export default {
         }
       }
 
-      // --- Admin user management endpoints ---
+      // --- Admin user management & publishing endpoints ---
       if (path.startsWith('/api/admin/')) {
         if (!authUser.isAdmin) {
           return jsonResponse({ error: 'Csak adminisztrátorok számára elérhető.' }, request, env, 403);
+        }
+
+        // POST /api/admin/trips/:tripId/days/:dayId/publish
+        const publishMatch = path.match(
+          /^\/api\/admin\/trips\/([A-Za-z0-9_-]+)\/days\/([A-Za-z0-9_-]+)\/publish$/
+        );
+        if (publishMatch && request.method === 'POST') {
+          const [, tripId, dayId] = publishMatch;
+          const existing = await getDayNotification(db, dayId);
+          if (existing) {
+            return jsonResponse(
+              { error: 'Erről a bejegyzésről már ki lett küldve az értesítés.' },
+              request,
+              env,
+              409
+            );
+          }
+
+          const drive = await createDriveClient(env);
+          const day = await withEdgeCache(
+            `day/${env.DRIVE_ROOT_FOLDER_ID}/${tripId}/${dayId}`,
+            DATA_CACHE_TTL_SECONDS,
+            bypassCache,
+            ctx,
+            () => buildDayDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId, dayId)
+          );
+          if (!day) {
+            return jsonResponse({ error: 'A nap nem található.' }, request, env, 404);
+          }
+
+          const postUrl = buildDayPostUrl(env, tripId, dayId);
+          const fbMessage = `Új bejegyzés az Útirány Online naplóban!\n${day.tripTitle} — ${day.title}${
+            day.date ? ` (${day.date})` : ''
+          }`;
+
+          const [fbResult, subscriberEmails] = await Promise.all([
+            postToFacebookPage(env, fbMessage, postUrl),
+            getNewPostSubscriberEmails(db),
+          ]);
+
+          const emailMessages = subscriberEmails.map((to) =>
+            buildNewPostEmail({
+              to,
+              tripTitle: day.tripTitle,
+              dayTitle: day.title,
+              dayDate: day.date,
+              url: postUrl,
+            })
+          );
+          const emailStats = await sendEmailsBatch(env, emailMessages);
+
+          const notification = await recordDayNotification(
+            db,
+            dayId,
+            authUser.id,
+            fbResult.postId,
+            emailStats.sent
+          );
+
+          return jsonResponse(
+            {
+              notification,
+              fbPosted: fbResult.posted,
+              fbSkipped: fbResult.skipped,
+              fbError: fbResult.error ?? null,
+              emailsSent: emailStats.sent,
+              emailsFailed: emailStats.failed,
+              emailConfigured: Boolean(env.EMAIL_WEBHOOK_URL?.trim()),
+            },
+            request,
+            env
+          );
         }
 
         if (path === '/api/admin/users' && request.method === 'GET') {

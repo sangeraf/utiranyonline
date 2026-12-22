@@ -3,6 +3,11 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   FACEBOOK_APP_ID?: string;
   FACEBOOK_APP_SECRET?: string;
+  FACEBOOK_PAGE_ID?: string;
+  FACEBOOK_PAGE_ACCESS_TOKEN?: string;
+  EMAIL_WEBHOOK_URL?: string;
+  EMAIL_WEBHOOK_SECRET?: string;
+  SITE_URL?: string;
   ALLOWED_ORIGIN: string;
   ADMIN_EMAILS?: string;
   GOOGLE_SERVICE_ACCOUNT_JSON: string;
@@ -30,6 +35,9 @@ export interface AuthUser extends UserInfo {
   hasGoogle: boolean;
   hasFacebook: boolean;
   facebookName: string | null;
+  notifyNewPosts: boolean;
+  notifyCommentReplies: boolean;
+  notifyAllComments: boolean;
 }
 
 export interface ManagedUser {
@@ -101,10 +109,17 @@ export interface UserCommentItem {
   updatedAt: string | null;
 }
 
+export interface DayNotificationInfo {
+  publishedAt: string;
+  fbPostId: string | null;
+  emailsSent: number;
+}
+
 export interface DaySocial {
   likes: DayLikesState;
   comments: CommentItem[];
   views: ViewUser[] | null;
+  notification?: DayNotificationInfo | null;
 }
 
 export interface DriveFile {

@@ -3,6 +3,7 @@ import {
   linkGoogleAccount,
   unlinkFacebookAccount,
   unlinkGoogleAccount,
+  updateNotificationPrefs,
 } from '../api';
 import { CONFIG } from '../config';
 import { requestFacebookAccessToken } from '../facebook';
@@ -123,12 +124,81 @@ export function mountAccountView(
             : ''
         }
       </div>
+
+      <section class="notify-prefs">
+        <h2 class="account-section-title">E-mail értesítések</h2>
+        <p class="account-section-desc">
+          Válaszd ki, mely eseményekről szeretnél e-mail értesítést kapni.
+        </p>
+        <div class="notify-list">
+          <label class="toggle-row">
+            <span class="toggle-text">
+              <strong>Új bejegyzések</strong>
+              <span>Értesítés, amikor új utazási nap jelenik meg.</span>
+            </span>
+            <input
+              type="checkbox"
+              class="notify-checkbox"
+              data-pref="notifyNewPosts"
+              ${user.notifyNewPosts ? 'checked' : ''}
+            />
+          </label>
+          <label class="toggle-row">
+            <span class="toggle-text">
+              <strong>Válaszok a hozzászólásaimra</strong>
+              <span>Értesítés, ha valaki válaszol egy hozzászólásodra.</span>
+            </span>
+            <input
+              type="checkbox"
+              class="notify-checkbox"
+              data-pref="notifyCommentReplies"
+              ${user.notifyCommentReplies ? 'checked' : ''}
+            />
+          </label>
+          ${
+            user.isAdmin
+              ? `<label class="toggle-row">
+                  <span class="toggle-text">
+                    <strong>Minden új hozzászólás (admin)</strong>
+                    <span>Értesítés bármelyik bejegyzéshez érkező új hozzászólásról.</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    class="notify-checkbox"
+                    data-pref="notifyAllComments"
+                    ${user.notifyAllComments ? 'checked' : ''}
+                  />
+                </label>`
+              : ''
+          }
+        </div>
+      </section>
     `;
 
     bindEvents();
   };
 
   const bindEvents = () => {
+    container.querySelectorAll<HTMLInputElement>('.notify-checkbox').forEach((checkbox) => {
+      checkbox.addEventListener('change', async () => {
+        const pref = checkbox.dataset.pref as
+          | 'notifyNewPosts'
+          | 'notifyCommentReplies'
+          | 'notifyAllComments';
+        checkbox.disabled = true;
+        errorMsg = null;
+        successMsg = null;
+        try {
+          user = await updateNotificationPrefs({ [pref]: checkbox.checked });
+          onUserChange(user);
+          successMsg = 'Értesítési beállítás mentve.';
+        } catch (err) {
+          errorMsg = err instanceof Error ? err.message : 'Nem sikerült menteni a beállítást.';
+        }
+        render();
+      });
+    });
+
     const linkFbBtn = container.querySelector('#link-fb-btn') as HTMLButtonElement | null;
     linkFbBtn?.addEventListener('click', async () => {
       linkFbBtn.disabled = true;

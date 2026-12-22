@@ -3,6 +3,7 @@ import {
   deleteDayComment,
   editDayComment,
   fetchDaySocial,
+  publishDayPost,
   toggleDayLike,
 } from '../api';
 import type { CommentItem, DaySocial } from '../types';
@@ -49,6 +50,8 @@ function renderAvatar(name: string, picture: string | null, cls = 'social-avatar
 export async function mountDaySocial(
   container: HTMLElement,
   dayId: string,
+  tripId: string,
+  isAdmin: boolean,
   highlightCommentId?: number
 ): Promise<void> {
   container.innerHTML = `<div class="social-loading">Interakciók betöltése...</div>`;
@@ -65,6 +68,7 @@ export async function mountDaySocial(
   let editingCommentId: number | null = null;
   let replyingTo: CommentItem | null = null;
   let errorMsg: string | null = null;
+  let publishStatusMsg: string | null = null;
 
   const snippet = (text: string, max = 110): string => {
     const oneLine = text.replace(/\s+/g, ' ').trim();
@@ -97,6 +101,34 @@ export async function mountDaySocial(
         }
       </div>
     `;
+
+    const publishHtml = isAdmin
+      ? state.notification
+        ? `
+          <div class="publish-box publish-box-done">
+            <div class="publish-box-info">
+              <strong>Közzétéve</strong>
+              <span>
+                ${escapeHtml(formatHuDateTime(state.notification.publishedAt))} •
+                ${state.notification.emailsSent} e-mail kiküldve
+                ${state.notification.fbPostId ? ' • Facebook-poszt elküldve' : ''}
+              </span>
+            </div>
+            ${publishStatusMsg ? `<div class="publish-status-note">${escapeHtml(publishStatusMsg)}</div>` : ''}
+          </div>
+        `
+        : `
+          <div class="publish-box">
+            <div class="publish-box-info">
+              <strong>Bejegyzés közzététele</strong>
+              <span>Facebook-oldal poszt + e-mail értesítés a feliratkozott felhasználóknak.</span>
+            </div>
+            <button type="button" class="btn btn-primary" id="publish-day-btn">
+              Közzététel és értesítés küldése
+            </button>
+          </div>
+        `
+      : '';
 
     const viewsHtml =
       state.views !== null
@@ -168,6 +200,7 @@ export async function mountDaySocial(
 
     container.innerHTML = `
       ${likesHtml}
+      ${publishHtml}
       ${viewsHtml}
       ${commentsHtml}
     `;
@@ -227,6 +260,38 @@ export async function mountDaySocial(
   };
 
   const bindEvents = () => {
+    // Publish day (admin: FB page post + subscriber emails)
+    const publishBtn = container.querySelector('#publish-day-btn') as HTMLButtonElement | null;
+    publishBtn?.addEventListener('click', async () => {
+      if (
+        !window.confirm(
+          'Biztosan közzéteszed ezt a bejegyzést a Facebook-oldalon és kiküldöd az e-mail értesítéseket a feliratkozóknak?'
+        )
+      ) {
+        return;
+      }
+      publishBtn.disabled = true;
+      errorMsg = null;
+      publishStatusMsg = null;
+      try {
+        const res = await publishDayPost(tripId, dayId);
+        state.notification = res.notification;
+        const notes: string[] = [];
+        if (res.fbPosted) notes.push('Facebook-poszt sikeresen közzétéve');
+        else if (res.fbError) notes.push(`Facebook hiba: ${res.fbError}`);
+        else if (res.fbSkipped) notes.push('Facebook-oldal még nincs beállítva');
+
+        if (!res.emailConfigured) notes.push('E-mail küldés még nincs beállítva');
+        else if (res.emailsFailed > 0) {
+          notes.push(`${res.emailsSent} e-mail elküldve, ${res.emailsFailed} sikertelen`);
+        }
+        publishStatusMsg = notes.join(' • ') || null;
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : 'Nem sikerült a közzététel.';
+      }
+      render();
+    });
+
     // Toggle like
     const likeBtn = container.querySelector('#day-like-btn') as HTMLButtonElement | null;
     likeBtn?.addEventListener('click', async () => {
@@ -252,7 +317,7 @@ export async function mountDaySocial(
       submitBtn.disabled = true;
       errorMsg = null;
       try {
-        const created = await addDayComment(dayId, text, replyingTo?.id ?? null);
+        const created = await addDayComment(dayId, text, replyingTo?.id ?? null, tripId);
         state.comments = [...state.comments, created];
         replyingTo = null;
       } catch (err) {
