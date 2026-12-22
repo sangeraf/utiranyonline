@@ -1,8 +1,7 @@
-import type { FacebookUserInfo, UserInfo } from './types';
+import type { UserInfo } from './types';
 
 export interface SessionClaims extends UserInfo {
   userId?: number;
-  facebookId?: string;
   scope: 'session' | 'media' | 'access_request';
   iat: number;
   exp: number;
@@ -193,66 +192,6 @@ export async function verifyGoogleIdToken(
     email: payload.email.toLowerCase(),
     name: payload.name || payload.email,
     picture: payload.picture,
-  };
-}
-
-interface FacebookDebugTokenResponse {
-  data?: {
-    app_id?: string;
-    is_valid?: boolean;
-    user_id?: string;
-    expires_at?: number;
-  };
-}
-
-interface FacebookMeResponse {
-  id?: string;
-  name?: string;
-  email?: string;
-  picture?: {
-    data?: {
-      url?: string;
-    };
-  };
-}
-
-export async function verifyFacebookAccessToken(
-  accessToken: string,
-  appId: string,
-  appSecret: string
-): Promise<FacebookUserInfo> {
-  const appAccessToken = `${appId}|${appSecret}`;
-  const debugUrl = `https://graph.facebook.com/debug_token?input_token=${encodeURIComponent(
-    accessToken
-  )}&access_token=${encodeURIComponent(appAccessToken)}`;
-
-  const debugResp = await fetch(debugUrl);
-  if (!debugResp.ok) {
-    throw new Error('Nem sikerült ellenőrizni a Facebook tokent.');
-  }
-  const debugJson = (await debugResp.json()) as FacebookDebugTokenResponse;
-  const info = debugJson.data;
-  if (!info?.is_valid || !info.user_id || String(info.app_id) !== String(appId)) {
-    throw new Error('Érvénytelen Facebook bejelentkezési token.');
-  }
-
-  const meUrl = `https://graph.facebook.com/me?fields=id,name,email,picture.type(large)&access_token=${encodeURIComponent(
-    accessToken
-  )}`;
-  const meResp = await fetch(meUrl);
-  if (!meResp.ok) {
-    throw new Error('Nem sikerült lekérni a Facebook profiladatokat.');
-  }
-  const me = (await meResp.json()) as FacebookMeResponse;
-  if (!me.id || me.id !== info.user_id) {
-    throw new Error('A Facebook felhasználó azonosítása sikertelen.');
-  }
-
-  return {
-    facebookId: me.id,
-    name: me.name?.trim() || 'Facebook felhasználó',
-    email: me.email ? me.email.trim().toLowerCase() : null,
-    picture: me.picture?.data?.url,
   };
 }
 

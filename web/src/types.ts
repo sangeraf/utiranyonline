@@ -4,9 +4,6 @@ export interface UserInfo {
   picture?: string;
   isAdmin: boolean;
   isSuperAdmin: boolean;
-  hasGoogle?: boolean;
-  hasFacebook?: boolean;
-  facebookName?: string | null;
   notifyNewPosts?: boolean;
   notifyCommentReplies?: boolean;
   notifyAllComments?: boolean;
@@ -21,9 +18,6 @@ export interface ManagedUser {
   isAllowed: boolean;
   isAdmin: boolean;
   isSuperAdmin: boolean;
-  hasGoogle?: boolean;
-  hasFacebook?: boolean;
-  facebookName?: string | null;
   accessRequestedAt: string | null;
   createdAt: string;
   lastLoginAt: string | null;

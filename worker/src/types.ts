@@ -1,8 +1,6 @@
 export interface Env {
   DRIVE_ROOT_FOLDER_ID: string;
   GOOGLE_CLIENT_ID: string;
-  FACEBOOK_APP_ID?: string;
-  FACEBOOK_APP_SECRET?: string;
   FACEBOOK_PAGE_ID?: string;
   FACEBOOK_PAGE_ACCESS_TOKEN?: string;
   EMAIL_WEBHOOK_URL?: string;
@@ -21,20 +19,10 @@ export interface UserInfo {
   picture?: string;
 }
 
-export interface FacebookUserInfo {
-  facebookId: string;
-  email: string | null;
-  name: string;
-  picture?: string;
-}
-
 export interface AuthUser extends UserInfo {
   id: number;
   isAdmin: boolean;
   isSuperAdmin: boolean;
-  hasGoogle: boolean;
-  hasFacebook: boolean;
-  facebookName: string | null;
   notifyNewPosts: boolean;
   notifyCommentReplies: boolean;
   notifyAllComments: boolean;
@@ -48,9 +36,6 @@ export interface ManagedUser {
   isAllowed: boolean;
   isAdmin: boolean;
   isSuperAdmin: boolean;
-  hasGoogle: boolean;
-  hasFacebook: boolean;
-  facebookName: string | null;
   accessRequestedAt: string | null;
   createdAt: string;
   lastLoginAt: string | null;

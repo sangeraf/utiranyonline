@@ -1,7 +1,6 @@
 import { parseDayText } from '../../shared/parser';
 import {
   signJwt,
-  verifyFacebookAccessToken,
   verifyGoogleIdToken,
   verifyJwt,
   type SessionClaims,
@@ -13,7 +12,6 @@ import {
   createDayComment,
   deleteDayComment,
   deleteManagedUser,
-  ensureUserOnFacebookLogin,
   ensureUserOnLogin,
   getAdminCommentSubscriberEmails,
   getAuthorizedUser,
@@ -24,14 +22,9 @@ import {
   getUserComments,
   getUserSeenDayIds,
   hasPendingAccessRequest,
-  linkFacebookToUser,
-  linkGoogleToUser,
   listManagedUsers,
-  makeSyntheticFacebookEmail,
   recordDayNotification,
   toggleDayLike,
-  unlinkFacebookFromUser,
-  unlinkGoogleFromUser,
   updateDayComment,
   updateManagedUser,
   updateUserNotificationPrefs,
@@ -75,9 +68,6 @@ function serializeAuthUser(user: AuthUser, pendingRequestsCount: number) {
     picture: user.picture,
     isAdmin: user.isAdmin,
     isSuperAdmin: user.isSuperAdmin,
-    hasGoogle: user.hasGoogle,
-    hasFacebook: user.hasFacebook,
-    facebookName: user.facebookName,
     notifyNewPosts: user.notifyNewPosts,
     notifyCommentReplies: user.notifyCommentReplies,
     notifyAllComments: user.notifyAllComments,
@@ -418,92 +408,7 @@ export default {
         );
       }
 
-      // Facebook OAuth login
-      if (path === '/api/auth/facebook' && request.method === 'POST') {
-        if (!env.FACEBOOK_APP_ID || !env.FACEBOOK_APP_SECRET) {
-          return jsonResponse(
-            { error: 'A Facebook bejelentkezés még nincs beállítva a szerveren.' },
-            request,
-            env,
-            503
-          );
-        }
-        const body = (await request.json().catch(() => ({}))) as { accessToken?: string };
-        if (!body.accessToken) {
-          return jsonResponse({ error: 'Hiányzó Facebook token.' }, request, env, 400);
-        }
-
-        let fbUser;
-        try {
-          fbUser = await verifyFacebookAccessToken(
-            body.accessToken,
-            env.FACEBOOK_APP_ID,
-            env.FACEBOOK_APP_SECRET
-          );
-        } catch (err) {
-          return jsonResponse(
-            { error: err instanceof Error ? err.message : 'Érvénytelen Facebook bejelentkezés.' },
-            request,
-            env,
-            401
-          );
-        }
-
-        const db = requireDb(env);
-        const authUser = await ensureUserOnFacebookLogin(db, env, fbUser);
-        if (!authUser) {
-          const effectiveEmail = fbUser.email || makeSyntheticFacebookEmail(fbUser.facebookId);
-          const [alreadyRequested, requestToken] = await Promise.all([
-            hasPendingAccessRequest(db, effectiveEmail, fbUser.facebookId),
-            signJwt(
-              {
-                email: effectiveEmail,
-                name: fbUser.name,
-                picture: fbUser.picture,
-                facebookId: fbUser.facebookId,
-                scope: 'access_request',
-              },
-              env.SESSION_SECRET,
-              600
-            ),
-          ]);
-          return jsonResponse(
-            {
-              error: 'Ez a Facebook-fiók nincs jogosultsággal ellátva az oldal megtekintéséhez.',
-              canRequestAccess: true,
-              alreadyRequested,
-              requestToken,
-            },
-            request,
-            env,
-            403
-          );
-        }
-
-        const tokenPayload = {
-          userId: authUser.id,
-          email: authUser.email,
-          name: authUser.name,
-          picture: authUser.picture,
-        };
-        const [token, mediaToken, pendingRequestsCount] = await Promise.all([
-          signJwt({ ...tokenPayload, scope: 'session' }, env.SESSION_SECRET, SESSION_TTL_SECONDS),
-          signJwt({ ...tokenPayload, scope: 'media' }, env.SESSION_SECRET, MEDIA_TOKEN_TTL_SECONDS),
-          authUser.isAdmin ? countPendingRequests(db) : Promise.resolve(0),
-        ]);
-
-        return jsonResponse(
-          {
-            token,
-            mediaToken,
-            user: serializeAuthUser(authUser, pendingRequestsCount),
-          },
-          request,
-          env
-        );
-      }
-
-      // Access request submission (signed with short-lived access_request token from Google/Facebook login)
+      // Access request submission (signed with short-lived access_request token from Google login)
       if (path === '/api/auth/request-access' && request.method === 'POST') {
         const body = (await request.json().catch(() => ({}))) as { requestToken?: string };
         if (!body.requestToken) {
@@ -523,7 +428,6 @@ export default {
           email: claims.email,
           name: claims.name,
           picture: claims.picture,
-          facebookId: claims.facebookId,
         });
         return jsonResponse({ ok: true }, request, env);
       }
@@ -645,135 +549,6 @@ export default {
           request,
           env
         );
-      }
-
-      // --- Account linking endpoints (Google <-> Facebook) ---
-      if (path === '/api/me/link/facebook' && request.method === 'POST') {
-        if (!env.FACEBOOK_APP_ID || !env.FACEBOOK_APP_SECRET) {
-          return jsonResponse(
-            { error: 'A Facebook bejelentkezés még nincs beállítva a szerveren.' },
-            request,
-            env,
-            503
-          );
-        }
-        const body = (await request.json().catch(() => ({}))) as { accessToken?: string };
-        if (!body.accessToken) {
-          return jsonResponse({ error: 'Hiányzó Facebook token.' }, request, env, 400);
-        }
-        try {
-          const fbUser = await verifyFacebookAccessToken(
-            body.accessToken,
-            env.FACEBOOK_APP_ID,
-            env.FACEBOOK_APP_SECRET
-          );
-          const updated = await linkFacebookToUser(db, env, authUser.id, fbUser);
-          const pendingRequestsCount = updated.isAdmin ? await countPendingRequests(db) : 0;
-          return jsonResponse(
-            { user: serializeAuthUser(updated, pendingRequestsCount) },
-            request,
-            env
-          );
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Sikertelen összekapcsolás.';
-          const status = msg.includes('másik felhasználóhoz') ? 409 : 400;
-          return jsonResponse({ error: msg }, request, env, status);
-        }
-      }
-
-      if (path === '/api/me/link/facebook' && request.method === 'DELETE') {
-        try {
-          const updated = await unlinkFacebookFromUser(db, env, authUser.id);
-          const pendingRequestsCount = updated.isAdmin ? await countPendingRequests(db) : 0;
-          return jsonResponse(
-            { user: serializeAuthUser(updated, pendingRequestsCount) },
-            request,
-            env
-          );
-        } catch (err) {
-          return jsonResponse(
-            { error: err instanceof Error ? err.message : 'Sikertelen leválasztás.' },
-            request,
-            env,
-            400
-          );
-        }
-      }
-
-      if (path === '/api/me/link/google' && request.method === 'POST') {
-        const body = (await request.json().catch(() => ({}))) as { credential?: string };
-        if (!body.credential) {
-          return jsonResponse({ error: 'Hiányzó Google azonosító.' }, request, env, 400);
-        }
-        try {
-          const googleUser = await verifyGoogleIdToken(body.credential, env.GOOGLE_CLIENT_ID);
-          const updated = await linkGoogleToUser(db, env, authUser.id, googleUser);
-          const tokenPayload = {
-            userId: updated.id,
-            email: updated.email,
-            name: updated.name,
-            picture: updated.picture,
-          };
-          const [token, mediaToken, pendingRequestsCount] = await Promise.all([
-            signJwt({ ...tokenPayload, scope: 'session' }, env.SESSION_SECRET, SESSION_TTL_SECONDS),
-            signJwt(
-              { ...tokenPayload, scope: 'media' },
-              env.SESSION_SECRET,
-              MEDIA_TOKEN_TTL_SECONDS
-            ),
-            updated.isAdmin ? countPendingRequests(db) : Promise.resolve(0),
-          ]);
-          return jsonResponse(
-            {
-              token,
-              mediaToken,
-              user: serializeAuthUser(updated, pendingRequestsCount),
-            },
-            request,
-            env
-          );
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Sikertelen összekapcsolás.';
-          const status = msg.includes('másik felhasználóhoz') ? 409 : 400;
-          return jsonResponse({ error: msg }, request, env, status);
-        }
-      }
-
-      if (path === '/api/me/link/google' && request.method === 'DELETE') {
-        try {
-          const updated = await unlinkGoogleFromUser(db, env, authUser.id);
-          const tokenPayload = {
-            userId: updated.id,
-            email: updated.email,
-            name: updated.name,
-            picture: updated.picture,
-          };
-          const [token, mediaToken, pendingRequestsCount] = await Promise.all([
-            signJwt({ ...tokenPayload, scope: 'session' }, env.SESSION_SECRET, SESSION_TTL_SECONDS),
-            signJwt(
-              { ...tokenPayload, scope: 'media' },
-              env.SESSION_SECRET,
-              MEDIA_TOKEN_TTL_SECONDS
-            ),
-            updated.isAdmin ? countPendingRequests(db) : Promise.resolve(0),
-          ]);
-          return jsonResponse(
-            {
-              token,
-              mediaToken,
-              user: serializeAuthUser(updated, pendingRequestsCount),
-            },
-            request,
-            env
-          );
-        } catch (err) {
-          return jsonResponse(
-            { error: err instanceof Error ? err.message : 'Sikertelen leválasztás.' },
-            request,
-            env,
-            400
-          );
-        }
       }
 
       // --- Social endpoints (D1, always live) ---

@@ -8,7 +8,6 @@ import {
   fetchTripDetail,
   fetchTrips,
   getSessionToken,
-  loginWithFacebookToken,
   loginWithGoogleCredential,
   mediaUrl,
   submitAccessRequest,
@@ -19,7 +18,6 @@ import { mountAdminUsersView } from './components/adminUsersView';
 import { mountMyCommentsView } from './components/myCommentsView';
 import { mountDaySocial } from './components/socialSection';
 import { CONFIG } from './config';
-import { requestFacebookAccessToken } from './facebook';
 import type { AccessRequestInfo, DayDetail, TripDetail, TripSummary, UserInfo } from './types';
 
 const app = document.getElementById('app') as HTMLDivElement;
@@ -112,7 +110,7 @@ function renderShell(contentHtml: string): HTMLElement {
           <button type="button" class="btn" id="refresh-btn" ${isRefreshing ? 'disabled' : ''}>
             &#8635; Frissítés
           </button>
-          <a class="user-pill user-pill-link" href="#/fiokom" title="Fiókom és összekapcsolt fiókok">
+          <a class="user-pill user-pill-link" href="#/fiokom" title="Fiókom és értesítések">
             ${avatarHtml}
             <span class="user-name-text">${escapeHtml(user.name)}</span>
           </a>
@@ -172,26 +170,13 @@ function renderLogin(
           </div>`
       : '';
 
-  const showFacebookBtn = Boolean(
-    CONFIG.facebookEnabled && (CONFIG.facebookAppId || CONFIG.demoMode)
-  );
-
   app.innerHTML = `
     <div class="login-shell">
       <div class="login-card">
         <img class="login-logo" src="${logoUrl}" alt="Útirány Online" />
         <h1>Útirány Online</h1>
-        <p>Az utazási napló megtekintéséhez jelentkezz be az engedélyezett fiókoddal.</p>
+        <p>Az utazási napló megtekintéséhez jelentkezz be az engedélyezett Google-fiókoddal.</p>
         <div class="google-btn-slot" id="google-signin-slot"></div>
-        ${
-          showFacebookBtn
-            ? `<div class="login-divider"><span>vagy</span></div>
-               <button type="button" class="btn btn-facebook login-fb-btn" id="facebook-signin-btn">
-                 <span class="fb-btn-icon">f</span>
-                 <span>Bejelentkezés Facebookkal</span>
-               </button>`
-            : ''
-        }
         ${errorMessage ? `<div class="error-banner">${escapeHtml(errorMessage)}</div>` : ''}
         ${requestBoxHtml}
       </div>
@@ -214,19 +199,6 @@ function renderLogin(
     }
     renderLogin(msg);
   };
-
-  const fbBtn = document.getElementById('facebook-signin-btn') as HTMLButtonElement | null;
-  fbBtn?.addEventListener('click', async () => {
-    fbBtn.disabled = true;
-    try {
-      const accessToken = await requestFacebookAccessToken();
-      const res = await loginWithFacebookToken(accessToken);
-      currentUser = res.user;
-      void renderCurrentRoute(false);
-    } catch (err) {
-      handleLoginError(err);
-    }
-  });
 
   if (accessRequest && !accessRequest.alreadyRequested && !requestSuccess) {
     const reqBtn = document.getElementById('request-access-btn') as HTMLButtonElement | null;

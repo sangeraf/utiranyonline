@@ -5,7 +5,6 @@ import type {
   DayNotificationInfo,
   DaySocial,
   Env,
-  FacebookUserInfo,
   LikeUser,
   ManagedUser,
   UserInfo,
@@ -20,8 +19,6 @@ interface UserRow {
   is_allowed: number;
   is_admin: number;
   access_requested_at: string | null;
-  facebook_id: string | null;
-  facebook_name: string | null;
   notify_new_posts: number;
   notify_comment_replies: number;
   notify_all_comments: number;
@@ -76,12 +73,6 @@ async function ensureUserColumns(db: D1Database): Promise<void> {
   if (!cols.has('access_requested_at')) {
     await db.prepare('ALTER TABLE users ADD COLUMN access_requested_at TEXT').run();
   }
-  if (!cols.has('facebook_id')) {
-    await db.prepare('ALTER TABLE users ADD COLUMN facebook_id TEXT').run();
-  }
-  if (!cols.has('facebook_name')) {
-    await db.prepare('ALTER TABLE users ADD COLUMN facebook_name TEXT').run();
-  }
   if (!cols.has('notify_new_posts')) {
     await db.prepare('ALTER TABLE users ADD COLUMN notify_new_posts INTEGER NOT NULL DEFAULT 0').run();
   }
@@ -95,11 +86,6 @@ async function ensureUserColumns(db: D1Database): Promise<void> {
       .prepare('ALTER TABLE users ADD COLUMN notify_all_comments INTEGER NOT NULL DEFAULT 0')
       .run();
   }
-  await db
-    .prepare(
-      'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_facebook_id ON users(facebook_id) WHERE facebook_id IS NOT NULL'
-    )
-    .run();
   userColumnsReady = true;
 }
 
@@ -164,17 +150,8 @@ export function validateCommentBody(raw: string): string | null {
   return trimmed;
 }
 
-export function isSyntheticFacebookEmail(email: string): boolean {
-  return email.trim().toLowerCase().endsWith('@facebook.local');
-}
-
-export function makeSyntheticFacebookEmail(facebookId: string): string {
-  return `fb_${facebookId}@facebook.local`;
-}
-
 function displayName(name: string, email: string): string {
-  if (name.trim()) return name.trim();
-  return isSyntheticFacebookEmail(email) ? 'Facebook felhasználó' : email;
+  return name.trim() || email;
 }
 
 function toAuthUser(row: UserRow, superAdmins: Set<string>, fallback?: UserInfo): AuthUser {
@@ -187,9 +164,6 @@ function toAuthUser(row: UserRow, superAdmins: Set<string>, fallback?: UserInfo)
     picture: row.picture ?? fallback?.picture,
     isAdmin: isSuperAdmin || row.is_admin === 1,
     isSuperAdmin,
-    hasGoogle: !isSyntheticFacebookEmail(email),
-    hasFacebook: Boolean(row.facebook_id),
-    facebookName: row.facebook_name ?? null,
     notifyNewPosts: row.notify_new_posts === 1,
     notifyCommentReplies: row.notify_comment_replies === 1,
     notifyAllComments: row.notify_all_comments === 1,
@@ -208,9 +182,6 @@ function toManagedUser(row: UserRow, superAdmins: Set<string>): ManagedUser {
     isAllowed: isSuperAdmin ? true : row.is_allowed === 1,
     isAdmin,
     isSuperAdmin,
-    hasGoogle: !isSyntheticFacebookEmail(email),
-    hasFacebook: Boolean(row.facebook_id),
-    facebookName: row.facebook_name ?? null,
     accessRequestedAt: row.access_requested_at ?? null,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at,
@@ -274,67 +245,11 @@ export async function ensureUserOnLogin(
   return toAuthUser(updated || existing, getAdminEmailSet(env), googleUser);
 }
 
-export async function ensureUserOnFacebookLogin(
-  db: D1Database,
-  env: Pick<Env, 'ADMIN_EMAILS'>,
-  fbUser: FacebookUserInfo
-): Promise<AuthUser | null> {
-  await ensureUserColumns(db);
-  const superAdmins = getAdminEmailSet(env);
-  const now = new Date().toISOString();
-
-  let existing = await db
-    .prepare('SELECT * FROM users WHERE facebook_id = ?')
-    .bind(fbUser.facebookId)
-    .first<UserRow>();
-
-  if (!existing && fbUser.email) {
-    existing = await db
-      .prepare('SELECT * FROM users WHERE email = ?')
-      .bind(fbUser.email.trim().toLowerCase())
-      .first<UserRow>();
-  }
-
-  if (!existing) {
-    return null;
-  }
-
-  const superAdmin = superAdmins.has(existing.email.toLowerCase());
-  if (!superAdmin && existing.is_allowed !== 1) {
-    return null;
-  }
-
-  const nextName = existing.name.trim() ? existing.name : fbUser.name;
-  const nextPicture = existing.picture || fbUser.picture || null;
-
-  const updated = await db
-    .prepare(
-      `UPDATE users
-       SET facebook_id = ?, facebook_name = ?, name = ?, picture = ?, access_requested_at = NULL, last_login_at = ?
-       WHERE id = ?
-       RETURNING *`
-    )
-    .bind(fbUser.facebookId, fbUser.name, nextName, nextPicture, now, existing.id)
-    .first<UserRow>();
-
-  return toAuthUser(updated || existing, superAdmins);
-}
-
 export async function hasPendingAccessRequest(
   db: D1Database,
-  rawEmail: string,
-  facebookId?: string
+  rawEmail: string
 ): Promise<boolean> {
   await ensureUserColumns(db);
-  if (facebookId) {
-    const byFb = await db
-      .prepare(
-        'SELECT 1 AS found FROM users WHERE facebook_id = ? AND is_allowed = 0 AND access_requested_at IS NOT NULL'
-      )
-      .bind(facebookId)
-      .first<{ found: number }>();
-    if (byFb) return true;
-  }
   const email = rawEmail.trim().toLowerCase();
   const row = await db
     .prepare(
@@ -345,170 +260,32 @@ export async function hasPendingAccessRequest(
   return Boolean(row);
 }
 
-export async function createAccessRequest(
-  db: D1Database,
-  info: UserInfo & { facebookId?: string }
-): Promise<void> {
+export async function createAccessRequest(db: D1Database, info: UserInfo): Promise<void> {
   await ensureUserColumns(db);
   const email = info.email.trim().toLowerCase();
   const now = new Date().toISOString();
 
-  let existing: { id: number; is_allowed: number } | null = null;
-  if (info.facebookId) {
-    existing = await db
-      .prepare('SELECT id, is_allowed FROM users WHERE facebook_id = ?')
-      .bind(info.facebookId)
-      .first<{ id: number; is_allowed: number }>();
-  }
-  if (!existing) {
-    existing = await db
-      .prepare('SELECT id, is_allowed FROM users WHERE email = ?')
-      .bind(email)
-      .first<{ id: number; is_allowed: number }>();
-  }
+  const existing = await db
+    .prepare('SELECT id, is_allowed FROM users WHERE email = ?')
+    .bind(email)
+    .first<{ id: number; is_allowed: number }>();
 
   if (existing) {
     if (existing.is_allowed === 1) return;
     await db
-      .prepare(
-        `UPDATE users
-         SET name = ?, picture = ?, facebook_id = COALESCE(facebook_id, ?), facebook_name = COALESCE(?, facebook_name), access_requested_at = ?
-         WHERE id = ?`
-      )
-      .bind(
-        info.name,
-        info.picture ?? null,
-        info.facebookId ?? null,
-        info.facebookId ? info.name : null,
-        now,
-        existing.id
-      )
+      .prepare('UPDATE users SET name = ?, picture = ?, access_requested_at = ? WHERE id = ?')
+      .bind(info.name, info.picture ?? null, now, existing.id)
       .run();
     return;
   }
 
   await db
     .prepare(
-      `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, facebook_id, facebook_name, created_at, last_login_at)
-       VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, NULL)`
+      `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, created_at, last_login_at)
+       VALUES (?, ?, ?, 0, 0, ?, ?, NULL)`
     )
-    .bind(
-      email,
-      info.name,
-      info.picture ?? null,
-      now,
-      info.facebookId ?? null,
-      info.facebookId ? info.name : null,
-      now
-    )
+    .bind(email, info.name, info.picture ?? null, now, now)
     .run();
-}
-
-export async function linkFacebookToUser(
-  db: D1Database,
-  env: Pick<Env, 'ADMIN_EMAILS'>,
-  userId: number,
-  fbUser: FacebookUserInfo
-): Promise<AuthUser> {
-  await ensureUserColumns(db);
-  const conflict = await db
-    .prepare('SELECT id FROM users WHERE facebook_id = ? AND id != ?')
-    .bind(fbUser.facebookId, userId)
-    .first<{ id: number }>();
-  if (conflict) {
-    throw new Error('Ez a Facebook-fiók már egy másik felhasználóhoz van kapcsolva.');
-  }
-
-  const updated = await db
-    .prepare('UPDATE users SET facebook_id = ?, facebook_name = ? WHERE id = ? RETURNING *')
-    .bind(fbUser.facebookId, fbUser.name, userId)
-    .first<UserRow>();
-  if (!updated) {
-    throw new Error('A felhasználó nem található.');
-  }
-  return toAuthUser(updated, getAdminEmailSet(env));
-}
-
-export async function unlinkFacebookFromUser(
-  db: D1Database,
-  env: Pick<Env, 'ADMIN_EMAILS'>,
-  userId: number
-): Promise<AuthUser> {
-  await ensureUserColumns(db);
-  const existing = await db
-    .prepare('SELECT * FROM users WHERE id = ?')
-    .bind(userId)
-    .first<UserRow>();
-  if (!existing) {
-    throw new Error('A felhasználó nem található.');
-  }
-  if (isSyntheticFacebookEmail(existing.email)) {
-    throw new Error('Nem választhatod le a Facebookot, amíg nincs összekapcsolt Google-fiókod.');
-  }
-  const updated = await db
-    .prepare('UPDATE users SET facebook_id = NULL, facebook_name = NULL WHERE id = ? RETURNING *')
-    .bind(userId)
-    .first<UserRow>();
-  return toAuthUser(updated || existing, getAdminEmailSet(env));
-}
-
-export async function linkGoogleToUser(
-  db: D1Database,
-  env: Pick<Env, 'ADMIN_EMAILS'>,
-  userId: number,
-  googleUser: UserInfo
-): Promise<AuthUser> {
-  await ensureUserColumns(db);
-  const email = googleUser.email.trim().toLowerCase();
-  const conflict = await db
-    .prepare('SELECT id FROM users WHERE email = ? AND id != ?')
-    .bind(email, userId)
-    .first<{ id: number }>();
-  if (conflict) {
-    throw new Error('Ez a Google-fiók már egy másik felhasználóhoz van kapcsolva.');
-  }
-
-  const updated = await db
-    .prepare(
-      `UPDATE users
-       SET email = ?, name = CASE WHEN TRIM(name) = '' THEN ? ELSE name END, picture = COALESCE(picture, ?)
-       WHERE id = ?
-       RETURNING *`
-    )
-    .bind(email, googleUser.name, googleUser.picture ?? null, userId)
-    .first<UserRow>();
-  if (!updated) {
-    throw new Error('A felhasználó nem található.');
-  }
-  return toAuthUser(updated, getAdminEmailSet(env));
-}
-
-export async function unlinkGoogleFromUser(
-  db: D1Database,
-  env: Pick<Env, 'ADMIN_EMAILS'>,
-  userId: number
-): Promise<AuthUser> {
-  await ensureUserColumns(db);
-  const existing = await db
-    .prepare('SELECT * FROM users WHERE id = ?')
-    .bind(userId)
-    .first<UserRow>();
-  if (!existing) {
-    throw new Error('A felhasználó nem található.');
-  }
-  const superAdmins = getAdminEmailSet(env);
-  if (superAdmins.has(existing.email.toLowerCase())) {
-    throw new Error('Főadminisztrátor Google-fiókja nem választható le.');
-  }
-  if (!existing.facebook_id) {
-    throw new Error('Nem választhatod le a Google-fiókot, amíg nincs összekapcsolt Facebook-fiókod.');
-  }
-  const syntheticEmail = makeSyntheticFacebookEmail(existing.facebook_id);
-  const updated = await db
-    .prepare('UPDATE users SET email = ? WHERE id = ? RETURNING *')
-    .bind(syntheticEmail, userId)
-    .first<UserRow>();
-  return toAuthUser(updated || existing, superAdmins);
 }
 
 export async function countPendingRequests(db: D1Database): Promise<number> {
@@ -1085,7 +862,7 @@ export async function getNewPostSubscriberEmails(db: D1Database): Promise<string
     .all<{ email: string }>();
   return (res.results || [])
     .map((r) => r.email.trim().toLowerCase())
-    .filter((e) => e && !isSyntheticFacebookEmail(e));
+    .filter((e) => Boolean(e));
 }
 
 export async function getCommentReplyRecipient(
@@ -1114,7 +891,7 @@ export async function getCommentReplyRecipient(
   if (row.id === excludeUserId) return null;
   if (row.is_allowed !== 1 || row.notify_comment_replies !== 1) return null;
   const email = row.email.trim().toLowerCase();
-  if (!email || isSyntheticFacebookEmail(email)) return null;
+  if (!email) return null;
   return { email, body: row.body };
 }
 
@@ -1139,7 +916,7 @@ export async function getAdminCommentSubscriberEmails(
     .filter((r) => {
       if (r.id === excludeUserId) return false;
       const email = r.email.trim().toLowerCase();
-      if (!email || isSyntheticFacebookEmail(email)) return false;
+      if (!email) return false;
       const isSuper = superAdmins.has(email);
       const isAdmin = isSuper || (r.is_admin === 1 && r.is_allowed === 1);
       return isAdmin;

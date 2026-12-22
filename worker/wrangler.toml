@@ -6,7 +6,6 @@ compatibility_date = "2025-04-01"
 [vars]
 DRIVE_ROOT_FOLDER_ID = "15-708ozT45xAoa5y4eCjsH4wJqIxbYhs"
 GOOGLE_CLIENT_ID = "946212060279-ehvih9fsqi6s401l3mb7b4off4m0gfp9.apps.googleusercontent.com"
-FACEBOOK_APP_ID = "30005744069049993"
 FACEBOOK_PAGE_ID = "1425088784030879"
 SITE_URL = "https://sangeraf.github.io/utiranyonline/"
 ALLOWED_ORIGIN = "https://sangeraf.github.io"
@@ -20,7 +19,6 @@ database_id = "c4ac15d3-faf6-47d6-9a15-3b36e08ec5ea"
 # Secrets (set via `npx wrangler secret put <NAME>` or Cloudflare Dashboard):
 # - GOOGLE_SERVICE_ACCOUNT_JSON : full JSON content of your Google Service Account key file
 # - SESSION_SECRET              : random 32+ char secret string for signing session tokens
-# - FACEBOOK_APP_SECRET         : Meta App Secret (optional, for Facebook Login)
 # - FACEBOOK_PAGE_ACCESS_TOKEN  : Never-expiring Meta Page Access Token (for Page auto-posting)
 # - EMAIL_WEBHOOK_URL           : Google Apps Script Web App URL (for Gmail notifications)
 # - EMAIL_WEBHOOK_SECRET        : Shared secret token checked by the Google Apps Script
