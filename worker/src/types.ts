@@ -5,6 +5,7 @@ export interface Env {
   FACEBOOK_PAGE_ACCESS_TOKEN?: string;
   EMAIL_WEBHOOK_URL?: string;
   EMAIL_WEBHOOK_SECRET?: string;
+  ADDON_API_SECRET?: string;
   SITE_URL?: string;
   ALLOWED_ORIGIN: string;
   ADMIN_EMAILS?: string;

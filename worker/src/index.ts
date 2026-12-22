@@ -341,6 +341,104 @@ async function buildDayDetail(
   };
 }
 
+function verifyAddonSecret(request: Request, env: Env): boolean {
+  const expected = env.ADDON_API_SECRET?.trim();
+  if (!expected) return false;
+  const auth = request.headers.get('Authorization') || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const headerSecret = request.headers.get('X-Addon-Secret')?.trim() || '';
+  const provided = bearer || headerSecret;
+  if (!provided || provided.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) {
+    diff |= expected.charCodeAt(i) ^ provided.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function executeDayPublish(
+  db: D1Database,
+  env: Env,
+  ctx: ExecutionContext,
+  tripId: string,
+  dayId: string,
+  publishedBy: number | null,
+  bypassCache: boolean
+): Promise<
+  | { status: 409 | 404; error: string }
+  | {
+      status: 200;
+      payload: {
+        notification: Awaited<ReturnType<typeof recordDayNotification>>;
+        fbPosted: boolean;
+        fbSkipped: boolean;
+        fbError: string | null;
+        emailsSent: number;
+        emailsFailed: number;
+        emailConfigured: boolean;
+      };
+    }
+> {
+  const existing = await getDayNotification(db, dayId);
+  if (existing) {
+    return { status: 409, error: 'Erről a bejegyzésről már ki lett küldve az értesítés.' };
+  }
+
+  const drive = await createDriveClient(env);
+  const day = await withEdgeCache(
+    `day/${env.DRIVE_ROOT_FOLDER_ID}/${tripId}/${dayId}`,
+    DATA_CACHE_TTL_SECONDS,
+    bypassCache,
+    ctx,
+    () => buildDayDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId, dayId)
+  );
+  if (!day) {
+    return { status: 404, error: 'A nap nem található.' };
+  }
+
+  const postUrl = buildDayPostUrl(env, tripId, dayId);
+  const fbMessage = `Új bejegyzés az Útirány Online naplóban!\n${day.tripTitle} — ${day.title}${
+    day.date ? ` (${day.date})` : ''
+  }`;
+
+  const [fbResult, subscriberEmails] = await Promise.all([
+    postToFacebookPage(env, fbMessage, postUrl),
+    getNewPostSubscriberEmails(db),
+  ]);
+
+  const emailMessages = subscriberEmails.map((to) =>
+    buildNewPostEmail({
+      to,
+      tripTitle: day.tripTitle,
+      dayTitle: day.title,
+      dayDate: day.date,
+      url: postUrl,
+    })
+  );
+  const emailStats = await sendEmailsBatch(env, emailMessages);
+
+  const notification = await recordDayNotification(
+    db,
+    dayId,
+    publishedBy,
+    fbResult.postId,
+    emailStats.sent
+  );
+
+  return {
+    status: 200,
+    payload: {
+      notification,
+      fbPosted: fbResult.posted,
+      fbSkipped: fbResult.skipped,
+      fbError: fbResult.error ?? null,
+      emailsSent: emailStats.sent,
+      emailsFailed: emailStats.failed,
+      emailConfigured: Boolean(env.EMAIL_WEBHOOK_URL?.trim()),
+    },
+  };
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method === 'OPTIONS') {
@@ -355,6 +453,46 @@ export default {
       // Public health check
       if (path === '/api/health' && request.method === 'GET') {
         return jsonResponse({ ok: true }, request, env);
+      }
+
+      // Google Drive Workspace Add-on endpoints (authenticated via ADDON_API_SECRET)
+      if (path.startsWith('/api/addon/')) {
+        if (!env.ADDON_API_SECRET?.trim()) {
+          return jsonResponse(
+            { error: 'Az ADDON_API_SECRET nincs beállítva a szerveren.' },
+            request,
+            env,
+            503
+          );
+        }
+        if (!verifyAddonSecret(request, env)) {
+          return jsonResponse({ error: 'Érvénytelen Add-on kulcs.' }, request, env, 401);
+        }
+        const db = requireDb(env);
+
+        const statusMatch = path.match(/^\/api\/addon\/days\/([A-Za-z0-9_-]+)\/status$/);
+        if (statusMatch && request.method === 'GET') {
+          const notification = await getDayNotification(db, statusMatch[1]);
+          return jsonResponse(
+            { published: Boolean(notification), notification },
+            request,
+            env
+          );
+        }
+
+        const addonPublishMatch = path.match(
+          /^\/api\/addon\/trips\/([A-Za-z0-9_-]+)\/days\/([A-Za-z0-9_-]+)\/publish$/
+        );
+        if (addonPublishMatch && request.method === 'POST') {
+          const [, tripId, dayId] = addonPublishMatch;
+          const result = await executeDayPublish(db, env, ctx, tripId, dayId, null, true);
+          if (result.status !== 200) {
+            return jsonResponse({ error: result.error }, request, env, result.status);
+          }
+          return jsonResponse(result.payload, request, env);
+        }
+
+        return jsonResponse({ error: 'Nem található.' }, request, env, 404);
       }
 
       // Google Sign-In exchange
@@ -799,70 +937,19 @@ export default {
         );
         if (publishMatch && request.method === 'POST') {
           const [, tripId, dayId] = publishMatch;
-          const existing = await getDayNotification(db, dayId);
-          if (existing) {
-            return jsonResponse(
-              { error: 'Erről a bejegyzésről már ki lett küldve az értesítés.' },
-              request,
-              env,
-              409
-            );
-          }
-
-          const drive = await createDriveClient(env);
-          const day = await withEdgeCache(
-            `day/${env.DRIVE_ROOT_FOLDER_ID}/${tripId}/${dayId}`,
-            DATA_CACHE_TTL_SECONDS,
-            bypassCache,
-            ctx,
-            () => buildDayDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId, dayId)
-          );
-          if (!day) {
-            return jsonResponse({ error: 'A nap nem található.' }, request, env, 404);
-          }
-
-          const postUrl = buildDayPostUrl(env, tripId, dayId);
-          const fbMessage = `Új bejegyzés az Útirány Online naplóban!\n${day.tripTitle} — ${day.title}${
-            day.date ? ` (${day.date})` : ''
-          }`;
-
-          const [fbResult, subscriberEmails] = await Promise.all([
-            postToFacebookPage(env, fbMessage, postUrl),
-            getNewPostSubscriberEmails(db),
-          ]);
-
-          const emailMessages = subscriberEmails.map((to) =>
-            buildNewPostEmail({
-              to,
-              tripTitle: day.tripTitle,
-              dayTitle: day.title,
-              dayDate: day.date,
-              url: postUrl,
-            })
-          );
-          const emailStats = await sendEmailsBatch(env, emailMessages);
-
-          const notification = await recordDayNotification(
+          const result = await executeDayPublish(
             db,
+            env,
+            ctx,
+            tripId,
             dayId,
             authUser.id,
-            fbResult.postId,
-            emailStats.sent
+            bypassCache
           );
-
-          return jsonResponse(
-            {
-              notification,
-              fbPosted: fbResult.posted,
-              fbSkipped: fbResult.skipped,
-              fbError: fbResult.error ?? null,
-              emailsSent: emailStats.sent,
-              emailsFailed: emailStats.failed,
-              emailConfigured: Boolean(env.EMAIL_WEBHOOK_URL?.trim()),
-            },
-            request,
-            env
-          );
+          if (result.status !== 200) {
+            return jsonResponse({ error: result.error }, request, env, result.status);
+          }
+          return jsonResponse(result.payload, request, env);
         }
 
         if (path === '/api/admin/users' && request.method === 'GET') {

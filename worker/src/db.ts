@@ -869,7 +869,7 @@ export async function getDayNotification(
 export async function recordDayNotification(
   db: D1Database,
   dayId: string,
-  publishedBy: number,
+  publishedBy: number | null,
   fbPostId: string | null,
   emailsSent: number
 ): Promise<DayNotificationInfo> {
