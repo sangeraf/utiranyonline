@@ -1437,6 +1437,81 @@ button {
   color: #1e6036;
 }
 
+.fb-follow-note {
+  margin-top: 1.15rem;
+  padding: 0.9rem 1.1rem;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.fb-follow-note a {
+  color: var(--accent);
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.danger-zone {
+  margin-top: 2.25rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.danger-title {
+  color: var(--danger);
+}
+
+.delete-confirm-box {
+  padding: 1.1rem 1.2rem;
+  border-radius: 12px;
+  background: #fdf5f5;
+  border: 1px solid #ebc2c2;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.delete-confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.delete-confirm-check input {
+  margin-top: 0.2rem;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--danger);
+  flex-shrink: 0;
+}
+
+.delete-reauth-area {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.delete-reauth-area[hidden] {
+  display: none;
+}
+
+.delete-reauth-hint {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+}
+
+.delete-confirm-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
 .btn-danger-outline {
   color: var(--danger);
   border-color: #ebc2c2;

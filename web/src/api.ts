@@ -153,20 +153,34 @@ export async function submitAccessRequest(requestToken: string): Promise<void> {
 
 export async function loginWithGoogleCredential(
   credential: string
-): Promise<{ user: UserInfo }> {
+): Promise<{ user: UserInfo; isFirstLogin: boolean }> {
   if (CONFIG.demoMode) {
     setTokens('demo-token', 'demo-media-token');
-    return { user: DEMO_USER };
+    return { user: DEMO_USER, isFirstLogin: false };
   }
-  const res = await apiFetch<{ token: string; mediaToken: string; user: UserInfo }>(
-    '/api/auth/google',
-    {
-      method: 'POST',
-      body: JSON.stringify({ credential }),
-    }
-  );
+  const res = await apiFetch<{
+    token: string;
+    mediaToken: string;
+    isFirstLogin?: boolean;
+    user: UserInfo;
+  }>('/api/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ credential }),
+  });
   setTokens(res.token, res.mediaToken);
-  return { user: res.user };
+  return { user: res.user, isFirstLogin: Boolean(res.isFirstLogin) };
+}
+
+export async function deleteMyAccount(credential: string): Promise<void> {
+  if (CONFIG.demoMode) {
+    clearTokens();
+    return;
+  }
+  await apiFetch<{ ok: boolean }>('/api/me', {
+    method: 'DELETE',
+    body: JSON.stringify({ credential }),
+  });
+  clearTokens();
 }
 
 export async function updateNotificationPrefs(prefs: {

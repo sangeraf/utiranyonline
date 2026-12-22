@@ -291,6 +291,9 @@ function renderLogin(
     demoBtn.addEventListener('click', async () => {
       const res = await loginWithGoogleCredential('demo');
       currentUser = res.user;
+      if (res.isFirstLogin) {
+        window.location.hash = '#/fiokom';
+      }
       void renderCurrentRoute(false);
     });
     slot.appendChild(demoBtn);
@@ -314,6 +317,9 @@ function renderLogin(
           slot.innerHTML = '<div class="spinner"></div>';
           const res = await loginWithGoogleCredential(response.credential);
           currentUser = res.user;
+          if (res.isFirstLogin) {
+            window.location.hash = '#/fiokom';
+          }
           void renderCurrentRoute(false);
         } catch (err) {
           handleLoginError(err);
@@ -589,9 +595,20 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
     } else if (route.name === 'account') {
       const container = renderShell('');
       isRefreshing = false;
-      mountAccountView(container, currentUser, (updated) => {
-        currentUser = updated;
-      });
+      mountAccountView(
+        container,
+        currentUser,
+        (updated) => {
+          currentUser = updated;
+        },
+        () => {
+          clearTokens();
+          currentUser = null;
+          window.google?.accounts.id.disableAutoSelect();
+          window.location.hash = '#/';
+          renderLogin(undefined, undefined, 'A fiókod és minden aktivitásod véglegesen törlődött.');
+        }
+      );
     } else if (route.name === 'trips') {
       const trips = await fetchTrips(forceRefresh);
       isRefreshing = false;

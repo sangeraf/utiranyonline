@@ -192,7 +192,7 @@ export async function ensureUserOnLogin(
   db: D1Database,
   env: Pick<Env, 'ADMIN_EMAILS'>,
   googleUser: UserInfo
-): Promise<AuthUser | null> {
+): Promise<{ user: AuthUser; isFirstLogin: boolean } | null> {
   await ensureUserColumns(db);
   const email = googleUser.email.trim().toLowerCase();
   const superAdmin = isAdminEmail(email, env);
@@ -218,12 +218,14 @@ export async function ensureUserOnLogin(
     if (!inserted) {
       throw new Error('Nem sikerült létrehozni az admin felhasználót.');
     }
-    return toAuthUser(inserted, getAdminEmailSet(env));
+    return { user: toAuthUser(inserted, getAdminEmailSet(env)), isFirstLogin: true };
   }
 
   if (!superAdmin && existing.is_allowed !== 1) {
     return null;
   }
+
+  const isFirstLogin = !existing.last_login_at;
 
   const updated = await db
     .prepare(
@@ -242,7 +244,10 @@ export async function ensureUserOnLogin(
     )
     .first<UserRow>();
 
-  return toAuthUser(updated || existing, getAdminEmailSet(env), googleUser);
+  return {
+    user: toAuthUser(updated || existing, getAdminEmailSet(env), googleUser),
+    isFirstLogin,
+  };
 }
 
 export async function hasPendingAccessRequest(
@@ -318,7 +323,8 @@ export async function getAuthorizedUser(
   if (!row) {
     const superAdmin = superAdmins.has(claims.email.trim().toLowerCase());
     if (!superAdmin) return null;
-    return ensureUserOnLogin(db, env, claims);
+    const loginRes = await ensureUserOnLogin(db, env, claims);
+    return loginRes?.user ?? null;
   }
 
   const superAdmin = superAdmins.has(row.email.toLowerCase());
@@ -433,6 +439,35 @@ export async function updateManagedUser(
     .first<UserRow>();
 
   return toManagedUser(updated || existing, superAdmins);
+}
+
+export async function deleteSelfAccount(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  actor: AuthUser
+): Promise<void> {
+  await ensureUserColumns(db);
+  await ensureReplyColumn(db);
+  await ensureNotificationsTable(db);
+
+  if (actor.isSuperAdmin || isAdminEmail(actor.email, env)) {
+    throw new Error('Főadminisztrátor fiókja nem törölhető.');
+  }
+
+  await db.batch([
+    db
+      .prepare(
+        'UPDATE day_comments SET reply_to_id = NULL WHERE reply_to_id IN (SELECT id FROM day_comments WHERE user_id = ?)'
+      )
+      .bind(actor.id),
+    db.prepare('DELETE FROM day_comments WHERE user_id = ?').bind(actor.id),
+    db.prepare('DELETE FROM day_likes WHERE user_id = ?').bind(actor.id),
+    db.prepare('DELETE FROM day_views WHERE user_id = ?').bind(actor.id),
+    db
+      .prepare('UPDATE day_notifications SET published_by = NULL WHERE published_by = ?')
+      .bind(actor.id),
+    db.prepare('DELETE FROM users WHERE id = ?').bind(actor.id),
+  ]);
 }
 
 export async function deleteManagedUser(

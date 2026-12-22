@@ -12,6 +12,7 @@ import {
   createDayComment,
   deleteDayComment,
   deleteManagedUser,
+  deleteSelfAccount,
   ensureUserOnLogin,
   getAdminCommentSubscriberEmails,
   getAuthorizedUser,
@@ -365,9 +366,9 @@ export default {
 
         const googleUser = await verifyGoogleIdToken(body.credential, env.GOOGLE_CLIENT_ID);
         const db = requireDb(env);
-        const authUser = await ensureUserOnLogin(db, env, googleUser);
+        const loginResult = await ensureUserOnLogin(db, env, googleUser);
 
-        if (!authUser) {
+        if (!loginResult) {
           const [alreadyRequested, requestToken] = await Promise.all([
             hasPendingAccessRequest(db, googleUser.email),
             signJwt({ ...googleUser, scope: 'access_request' }, env.SESSION_SECRET, 600),
@@ -385,6 +386,8 @@ export default {
           );
         }
 
+        const { user: authUser, isFirstLogin } = loginResult;
+
         const tokenPayload = {
           userId: authUser.id,
           email: authUser.email,
@@ -401,6 +404,7 @@ export default {
           {
             token,
             mediaToken,
+            isFirstLogin,
             user: serializeAuthUser(authUser, pendingRequestsCount),
           },
           request,
@@ -549,6 +553,48 @@ export default {
           request,
           env
         );
+      }
+
+      // Self-service account deletion (requires fresh Google re-authentication; forbidden for superadmin)
+      if (path === '/api/me' && request.method === 'DELETE') {
+        if (authUser.isSuperAdmin) {
+          return jsonResponse(
+            { error: 'Főadminisztrátor fiókja nem törölhető.' },
+            request,
+            env,
+            403
+          );
+        }
+        const body = (await request.json().catch(() => ({}))) as { credential?: string };
+        if (!body.credential) {
+          return jsonResponse(
+            { error: 'A fiók törléséhez újra kell hitelesítened magad Google-fiókkal.' },
+            request,
+            env,
+            400
+          );
+        }
+        let verified;
+        try {
+          verified = await verifyGoogleIdToken(body.credential, env.GOOGLE_CLIENT_ID);
+        } catch {
+          return jsonResponse(
+            { error: 'Érvénytelen vagy lejárt Google hitelesítés. Próbáld újra.' },
+            request,
+            env,
+            401
+          );
+        }
+        if (verified.email.trim().toLowerCase() !== authUser.email.trim().toLowerCase()) {
+          return jsonResponse(
+            { error: 'Kérlek a jelenleg bejelentkezett Google-fiókoddal hitelesíts!' },
+            request,
+            env,
+            403
+          );
+        }
+        await deleteSelfAccount(db, env, authUser);
+        return jsonResponse({ ok: true }, request, env);
       }
 
       // --- Social endpoints (D1, always live) ---
