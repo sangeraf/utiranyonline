@@ -524,15 +524,12 @@ button {
 }
 
 .photo-grid {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 1.25rem;
 }
 
 .photo-card {
-  flex: 1 1 280px;
-  max-width: 360px;
   margin: 0;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -541,11 +538,6 @@ button {
   box-shadow: var(--shadow);
   cursor: zoom-in;
   transition: transform 0.16s ease;
-}
-
-.photo-card.is-portrait {
-  flex: 0 1 215px;
-  max-width: 240px;
 }
 
 .photo-card:hover {
@@ -557,10 +549,6 @@ button {
   aspect-ratio: 4 / 3;
   background: var(--surface-muted);
   overflow: hidden;
-}
-
-.photo-card.is-portrait .photo-thumb-wrap {
-  aspect-ratio: 3 / 4;
 }
 
 .photo-card.is-video {
@@ -632,6 +620,7 @@ button {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center;
 }
 
 .photo-caption {
