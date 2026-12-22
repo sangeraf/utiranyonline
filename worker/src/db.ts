@@ -35,8 +35,28 @@ interface CommentJoinRow {
   user_email: string;
   user_picture: string | null;
   body: string;
+  reply_to_id: number | null;
+  reply_to_body: string | null;
+  reply_to_user_name: string | null;
+  reply_to_user_email: string | null;
   created_at: string;
   updated_at: string | null;
+}
+
+let replyColumnReady = false;
+
+async function ensureReplyColumn(db: D1Database): Promise<void> {
+  if (replyColumnReady) return;
+  const info = await db.prepare('PRAGMA table_info(day_comments)').all<{ name: string }>();
+  const hasCol = (info.results || []).some((c) => c.name === 'reply_to_id');
+  if (!hasCol) {
+    await db
+      .prepare(
+        'ALTER TABLE day_comments ADD COLUMN reply_to_id INTEGER REFERENCES day_comments(id) ON DELETE SET NULL'
+      )
+      .run();
+  }
+  replyColumnReady = true;
 }
 
 interface ViewJoinRow {
@@ -362,6 +382,15 @@ export async function toggleDayLike(
 }
 
 function toCommentItem(row: CommentJoinRow, currentUser: AuthUser): CommentItem {
+  const replyTo =
+    row.reply_to_id !== null && row.reply_to_body !== null
+      ? {
+          id: row.reply_to_id,
+          userName: displayName(row.reply_to_user_name || '', row.reply_to_user_email || ''),
+          body: row.reply_to_body,
+        }
+      : null;
+
   return {
     id: row.id,
     dayId: row.day_id,
@@ -369,6 +398,7 @@ function toCommentItem(row: CommentJoinRow, currentUser: AuthUser): CommentItem 
     userName: displayName(row.user_name, row.user_email),
     userPicture: row.user_picture,
     body: row.body,
+    replyTo,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     canEdit: row.user_id === currentUser.id,
@@ -376,20 +406,24 @@ function toCommentItem(row: CommentJoinRow, currentUser: AuthUser): CommentItem 
   };
 }
 
+const COMMENT_SELECT_SQL = `
+  SELECT c.id, c.day_id, c.user_id, c.body, c.reply_to_id, c.created_at, c.updated_at,
+         u.name AS user_name, u.email AS user_email, u.picture AS user_picture,
+         p.body AS reply_to_body, pu.name AS reply_to_user_name, pu.email AS reply_to_user_email
+  FROM day_comments c
+  JOIN users u ON u.id = c.user_id
+  LEFT JOIN day_comments p ON p.id = c.reply_to_id
+  LEFT JOIN users pu ON pu.id = p.user_id
+`;
+
 export async function getDayComments(
   db: D1Database,
   dayId: string,
   currentUser: AuthUser
 ): Promise<CommentItem[]> {
+  await ensureReplyColumn(db);
   const res = await db
-    .prepare(
-      `SELECT c.id, c.day_id, c.user_id, c.body, c.created_at, c.updated_at,
-              u.name AS user_name, u.email AS user_email, u.picture AS user_picture
-       FROM day_comments c
-       JOIN users u ON u.id = c.user_id
-       WHERE c.day_id = ?
-       ORDER BY c.created_at ASC, c.id ASC`
-    )
+    .prepare(`${COMMENT_SELECT_SQL} WHERE c.day_id = ? ORDER BY c.created_at ASC, c.id ASC`)
     .bind(dayId)
     .all<CommentJoinRow>();
 
@@ -400,38 +434,51 @@ export async function createDayComment(
   db: D1Database,
   dayId: string,
   currentUser: AuthUser,
-  rawBody: string
+  rawBody: string,
+  replyToId?: number | null
 ): Promise<CommentItem> {
+  await ensureReplyColumn(db);
   const body = validateCommentBody(rawBody);
   if (!body) {
     throw new Error(`A hozzászólás 1 és ${MAX_COMMENT_LENGTH} karakter között lehet.`);
   }
+
+  let validReplyToId: number | null = null;
+  if (typeof replyToId === 'number' && Number.isInteger(replyToId) && replyToId > 0) {
+    const parent = await db
+      .prepare('SELECT id FROM day_comments WHERE id = ? AND day_id = ?')
+      .bind(replyToId, dayId)
+      .first<{ id: number }>();
+    if (!parent) {
+      throw new Error('A megválaszolt hozzászólás nem található.');
+    }
+    validReplyToId = parent.id;
+  }
+
   const now = new Date().toISOString();
   const inserted = await db
     .prepare(
-      `INSERT INTO day_comments (day_id, user_id, body, created_at, updated_at)
-       VALUES (?, ?, ?, ?, NULL)
+      `INSERT INTO day_comments (day_id, user_id, body, reply_to_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL)
        RETURNING id`
     )
-    .bind(dayId, currentUser.id, body, now)
+    .bind(dayId, currentUser.id, body, validReplyToId, now)
     .first<{ id: number }>();
 
   if (!inserted) {
     throw new Error('Nem sikerült menteni a hozzászólást.');
   }
 
-  return {
-    id: inserted.id,
-    dayId,
-    userId: currentUser.id,
-    userName: currentUser.name,
-    userPicture: currentUser.picture ?? null,
-    body,
-    createdAt: now,
-    updatedAt: null,
-    canEdit: true,
-    canDelete: true,
-  };
+  const row = await db
+    .prepare(`${COMMENT_SELECT_SQL} WHERE c.id = ?`)
+    .bind(inserted.id)
+    .first<CommentJoinRow>();
+
+  if (!row) {
+    throw new Error('Nem sikerült betölteni a mentett hozzászólást.');
+  }
+
+  return toCommentItem(row, currentUser);
 }
 
 export async function updateDayComment(
@@ -441,15 +488,16 @@ export async function updateDayComment(
   currentUser: AuthUser,
   rawBody: string
 ): Promise<CommentItem | null> {
+  await ensureReplyColumn(db);
   const body = validateCommentBody(rawBody);
   if (!body) {
     throw new Error(`A hozzászólás 1 és ${MAX_COMMENT_LENGTH} karakter között lehet.`);
   }
 
   const existing = await db
-    .prepare('SELECT id, user_id, created_at FROM day_comments WHERE id = ? AND day_id = ?')
+    .prepare('SELECT id, user_id FROM day_comments WHERE id = ? AND day_id = ?')
     .bind(commentId, dayId)
-    .first<{ id: number; user_id: number; created_at: string }>();
+    .first<{ id: number; user_id: number }>();
 
   if (!existing) return null;
   if (existing.user_id !== currentUser.id) {
@@ -462,18 +510,12 @@ export async function updateDayComment(
     .bind(body, now, commentId)
     .run();
 
-  return {
-    id: existing.id,
-    dayId,
-    userId: currentUser.id,
-    userName: currentUser.name,
-    userPicture: currentUser.picture ?? null,
-    body,
-    createdAt: existing.created_at,
-    updatedAt: now,
-    canEdit: true,
-    canDelete: true,
-  };
+  const row = await db
+    .prepare(`${COMMENT_SELECT_SQL} WHERE c.id = ?`)
+    .bind(commentId)
+    .first<CommentJoinRow>();
+
+  return row ? toCommentItem(row, currentUser) : null;
 }
 
 export async function deleteDayComment(

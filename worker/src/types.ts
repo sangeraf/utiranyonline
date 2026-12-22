@@ -42,6 +42,12 @@ export interface DayLikesState {
   users: LikeUser[];
 }
 
+export interface CommentReplyPreview {
+  id: number;
+  userName: string;
+  body: string;
+}
+
 export interface CommentItem {
   id: number;
   dayId: string;
@@ -49,6 +55,7 @@ export interface CommentItem {
   userName: string;
   userPicture: string | null;
   body: string;
+  replyTo: CommentReplyPreview | null;
   createdAt: string;
   updatedAt: string | null;
   canEdit: boolean;

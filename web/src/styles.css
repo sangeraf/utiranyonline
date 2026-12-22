@@ -800,6 +800,97 @@ button {
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 1rem 1.15rem;
+  transition: background 0.3s ease, border-color 0.3s ease;
+}
+
+.comment-card.comment-highlight {
+  animation: commentFlash 1.4s ease;
+}
+
+@keyframes commentFlash {
+  0% {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  100% {
+    background: var(--surface);
+    border-color: var(--border);
+  }
+}
+
+.comment-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.45rem 0.7rem;
+  margin: 0 0 0.6rem;
+  border: none;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface-muted);
+  transition: background 0.15s ease;
+}
+
+.comment-quote:hover {
+  background: var(--accent-soft);
+}
+
+.comment-quote-author {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.comment-quote-text {
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+
+.reply-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.8rem;
+  margin-bottom: 0.5rem;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: var(--accent-soft);
+}
+
+.reply-banner-content {
+  min-width: 0;
+}
+
+.reply-banner-label {
+  font-size: 0.82rem;
+  color: var(--ink);
+}
+
+.reply-banner-snippet {
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reply-banner-close {
+  background: transparent;
+  border: none;
+  color: var(--ink-muted);
+  font-size: 1.35rem;
+  line-height: 1;
+  padding: 0.15rem 0.35rem;
+  flex-shrink: 0;
+}
+
+.reply-banner-close:hover {
+  color: var(--ink);
 }
 
 .comment-head {

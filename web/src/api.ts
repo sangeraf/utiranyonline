@@ -37,6 +37,7 @@ const demoComments = new Map<string, CommentItem[]>([
         userName: 'Anna',
         userPicture: null,
         body: 'Szuper képek lettek a Colosseumról!',
+        replyTo: null,
         createdAt: '2026-07-12T19:15:00.000Z',
         updatedAt: null,
         canEdit: false,
@@ -240,10 +241,16 @@ export async function toggleDayLike(dayId: string): Promise<DayLikesState> {
   return res.likes;
 }
 
-export async function addDayComment(dayId: string, body: string): Promise<CommentItem> {
+export async function addDayComment(
+  dayId: string,
+  body: string,
+  replyToId: number | null = null
+): Promise<CommentItem> {
   if (CONFIG.demoMode) {
     const trimmed = body.trim();
     if (!trimmed) throw new ApiError('Üres hozzászólás.', 400);
+    const existing = demoComments.get(dayId) || [];
+    const parent = replyToId ? existing.find((c) => c.id === replyToId) : null;
     const item: CommentItem = {
       id: ++demoCommentSeq,
       dayId,
@@ -251,20 +258,22 @@ export async function addDayComment(dayId: string, body: string): Promise<Commen
       userName: DEMO_USER.name,
       userPicture: null,
       body: trimmed,
+      replyTo: parent
+        ? { id: parent.id, userName: parent.userName, body: parent.body }
+        : null,
       createdAt: new Date().toISOString(),
       updatedAt: null,
       canEdit: true,
       canDelete: true,
     };
-    const list = [...(demoComments.get(dayId) || []), item];
-    demoComments.set(dayId, list);
+    demoComments.set(dayId, [...existing, item]);
     return item;
   }
   const res = await apiFetch<{ comment: CommentItem }>(
     `/api/days/${encodeURIComponent(dayId)}/comments`,
     {
       method: 'POST',
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({ body, replyToId }),
     }
   );
   return res.comment;

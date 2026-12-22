@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS day_comments (
   day_id TEXT NOT NULL,
   user_id INTEGER NOT NULL,
   body TEXT NOT NULL,
+  reply_to_id INTEGER REFERENCES day_comments(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE

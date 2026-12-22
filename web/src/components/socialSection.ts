@@ -59,7 +59,13 @@ export async function mountDaySocial(container: HTMLElement, dayId: string): Pro
   }
 
   let editingCommentId: number | null = null;
+  let replyingTo: CommentItem | null = null;
   let errorMsg: string | null = null;
+
+  const snippet = (text: string, max = 110): string => {
+    const oneLine = text.replace(/\s+/g, ' ').trim();
+    return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
+  };
 
   const render = () => {
     const likeNames = state.likes.users.map((u) => u.name).join(', ');
@@ -130,12 +136,23 @@ export async function mountDaySocial(container: HTMLElement, dayId: string): Pro
               </div>`
         }
         <form class="comment-form" id="new-comment-form">
+          ${
+            replyingTo
+              ? `<div class="reply-banner">
+                  <div class="reply-banner-content">
+                    <div class="reply-banner-label">Válasz <strong>${escapeHtml(replyingTo.userName)}</strong> hozzászólására</div>
+                    <div class="reply-banner-snippet">${escapeHtml(snippet(replyingTo.body))}</div>
+                  </div>
+                  <button type="button" class="reply-banner-close" id="cancel-reply-btn" aria-label="Válasz megszakítása">&times;</button>
+                </div>`
+              : ''
+          }
           <textarea
             id="new-comment-input"
             class="comment-textarea"
             rows="3"
             maxlength="2000"
-            placeholder="Írj hozzászólást..."
+            placeholder="${replyingTo ? `Válasz ${escapeHtml(replyingTo.userName)} részére...` : 'Írj hozzászólást...'}"
             required
           ></textarea>
           <div class="comment-form-actions">
@@ -168,18 +185,27 @@ export async function mountDaySocial(container: HTMLElement, dayId: string): Pro
       `
       : `<div class="comment-body">${escapeHtml(c.body).replace(/\n/g, '<br>')}</div>`;
 
-    const actionsHtml =
-      !isEditing && (c.canEdit || c.canDelete)
-        ? `
-          <div class="comment-actions">
-            ${c.canEdit ? `<button type="button" class="text-btn comment-edit-btn" data-comment-id="${c.id}">Szerkesztés</button>` : ''}
-            ${c.canDelete ? `<button type="button" class="text-btn text-btn-danger comment-delete-btn" data-comment-id="${c.id}">Törlés</button>` : ''}
-          </div>
-        `
-        : '';
+    const quoteHtml = c.replyTo
+      ? `
+        <button type="button" class="comment-quote" data-jump-comment-id="${c.replyTo.id}">
+          <span class="comment-quote-author">${escapeHtml(c.replyTo.userName)}</span>
+          <span class="comment-quote-text">${escapeHtml(snippet(c.replyTo.body))}</span>
+        </button>
+      `
+      : '';
+
+    const actionsHtml = !isEditing
+      ? `
+        <div class="comment-actions">
+          <button type="button" class="text-btn comment-reply-btn" data-comment-id="${c.id}">Válasz</button>
+          ${c.canEdit ? `<button type="button" class="text-btn comment-edit-btn" data-comment-id="${c.id}">Szerkesztés</button>` : ''}
+          ${c.canDelete ? `<button type="button" class="text-btn text-btn-danger comment-delete-btn" data-comment-id="${c.id}">Törlés</button>` : ''}
+        </div>
+      `
+      : '';
 
     return `
-      <div class="comment-card" data-comment-id="${c.id}">
+      <div class="comment-card" id="comment-${c.id}" data-comment-id="${c.id}">
         <div class="comment-head">
           <div class="comment-author">
             ${renderAvatar(c.userName, c.userPicture, 'social-avatar')}
@@ -190,6 +216,7 @@ export async function mountDaySocial(container: HTMLElement, dayId: string): Pro
           </div>
           ${actionsHtml}
         </div>
+        ${quoteHtml}
         ${bodyHtml}
       </div>
     `;
@@ -221,12 +248,47 @@ export async function mountDaySocial(container: HTMLElement, dayId: string): Pro
       submitBtn.disabled = true;
       errorMsg = null;
       try {
-        const created = await addDayComment(dayId, text);
+        const created = await addDayComment(dayId, text, replyingTo?.id ?? null);
         state.comments = [...state.comments, created];
+        replyingTo = null;
       } catch (err) {
         errorMsg = err instanceof Error ? err.message : 'Nem sikerült elküldeni a hozzászólást.';
       }
       render();
+    });
+
+    // Reply to comment
+    container.querySelectorAll<HTMLButtonElement>('.comment-reply-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const commentId = Number(btn.dataset.commentId);
+        const target = state.comments.find((c) => c.id === commentId) || null;
+        if (!target) return;
+        replyingTo = target;
+        errorMsg = null;
+        render();
+        const input = container.querySelector('#new-comment-input') as HTMLTextAreaElement | null;
+        input?.focus();
+        input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    });
+
+    // Cancel reply
+    container.querySelector('#cancel-reply-btn')?.addEventListener('click', () => {
+      replyingTo = null;
+      render();
+    });
+
+    // Jump to quoted comment
+    container.querySelectorAll<HTMLButtonElement>('.comment-quote').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = Number(btn.dataset.jumpCommentId);
+        const el = container.querySelector(`#comment-${targetId}`) as HTMLElement | null;
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('comment-highlight');
+        void el.offsetWidth;
+        el.classList.add('comment-highlight');
+      });
     });
 
     // Start editing comment
@@ -278,8 +340,11 @@ export async function mountDaySocial(container: HTMLElement, dayId: string): Pro
         errorMsg = null;
         try {
           await deleteDayComment(dayId, commentId);
-          state.comments = state.comments.filter((c) => c.id !== commentId);
+          state.comments = state.comments
+            .filter((c) => c.id !== commentId)
+            .map((c) => (c.replyTo?.id === commentId ? { ...c, replyTo: null } : c));
           if (editingCommentId === commentId) editingCommentId = null;
+          if (replyingTo?.id === commentId) replyingTo = null;
         } catch (err) {
           errorMsg = err instanceof Error ? err.message : 'Nem sikerült törölni a hozzászólást.';
         }

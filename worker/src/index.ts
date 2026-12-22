@@ -482,9 +482,18 @@ export default {
       const commentsMatch = path.match(/^\/api\/days\/([A-Za-z0-9_-]+)\/comments$/);
       if (commentsMatch && request.method === 'POST') {
         const dayId = commentsMatch[1];
-        const body = (await request.json().catch(() => ({}))) as { body?: string };
+        const body = (await request.json().catch(() => ({}))) as {
+          body?: string;
+          replyToId?: number | null;
+        };
         try {
-          const comment = await createDayComment(db, dayId, authUser, body.body || '');
+          const comment = await createDayComment(
+            db,
+            dayId,
+            authUser,
+            body.body || '',
+            body.replyToId ?? null
+          );
           return jsonResponse({ comment }, request, env, 201);
         } catch (err) {
           return jsonResponse(
