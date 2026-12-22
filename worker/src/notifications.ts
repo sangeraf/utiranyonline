@@ -25,6 +25,14 @@ export function buildDayPostUrl(
   return commentId ? `${base}${path}?comment=${commentId}` : `${base}${path}`;
 }
 
+export function buildAccountUrl(env: Pick<Env, 'SITE_URL'>): string {
+  return `${getSiteBaseUrl(env)}#/fiokom`;
+}
+
+export function buildAdminUsersUrl(env: Pick<Env, 'SITE_URL'>): string {
+  return `${getSiteBaseUrl(env)}#/admin/felhasznalok`;
+}
+
 export interface EmailMessage {
   to: string;
   subject: string;
@@ -126,16 +134,34 @@ export async function postToFacebookPage(
   }
 }
 
-function wrapEmailHtml(title: string, bodyHtml: string, ctaLabel: string, ctaUrl: string): string {
+const DEFAULT_ACCOUNT_URL = 'https://sangeraf.github.io/utiranyonline/#/fiokom';
+
+function emailWatermarkText(accountUrl: string): string {
+  return `\n\n---\nEz egy automatikus email. Értesítések kezelése: ${accountUrl}`;
+}
+
+function wrapEmailHtml(
+  contentHtml: string,
+  ctaLabel: string,
+  ctaUrl: string,
+  accountUrl = DEFAULT_ACCOUNT_URL
+): string {
   return `
-    <div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#1f2421;background:#faf8f4;border-radius:12px;border:1px solid #e7e1d6;">
-      <div style="font-size:13px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:#2f6f5e;margin-bottom:8px;">Útirány Online</div>
-      <h2 style="margin:0 0 12px;font-size:20px;color:#1f2421;">${escapeHtml(title)}</h2>
-      <div style="font-size:15px;line-height:1.6;color:#333935;">${bodyHtml}</div>
-      <div style="margin-top:20px;">
-        <a href="${escapeHtml(ctaUrl)}" style="display:inline-block;padding:10px 18px;background:#2f6f5e;color:#ffffff;text-decoration:none;border-radius:999px;font-weight:600;font-size:14px;">${escapeHtml(ctaLabel)}</a>
+    <div style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;background:#f4f1ea;padding:28px 16px;color:#1f2421;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:14px;border:1px solid #e6dfd3;overflow:hidden;box-shadow:0 4px 18px rgba(31,36,33,0.06);">
+        <div style="background:#2d5a4c;padding:16px 24px;">
+          <div style="font-size:14px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#ffffff;">Útirány Online</div>
+        </div>
+        <div style="padding:24px;">
+          <div style="font-size:15px;line-height:1.6;color:#2c332f;">${contentHtml}</div>
+          <div style="margin-top:22px;">
+            <a href="${escapeHtml(ctaUrl)}" style="display:inline-block;padding:11px 22px;background:#2d5a4c;color:#ffffff;text-decoration:none;border-radius:999px;font-weight:600;font-size:14px;">${escapeHtml(ctaLabel)}</a>
+          </div>
+        </div>
+        <div style="padding:14px 24px;background:#faf8f4;border-top:1px solid #ede7dc;font-size:12px;color:#6c736e;line-height:1.5;">
+          Ez egy automatikus email. Értesítések kezelése: <a href="${escapeHtml(accountUrl)}" style="color:#2d5a4c;text-decoration:underline;">${escapeHtml(accountUrl)}</a>
+        </div>
       </div>
-      <p style="margin-top:22px;font-size:12px;color:#6c736e;">Az e-mail értesítéseket bármikor módosíthatod az oldalon a Fiókom menüpontban.</p>
     </div>
   `.trim();
 }
@@ -146,15 +172,26 @@ export function buildNewPostEmail(opts: {
   dayTitle: string;
   dayDate: string | null;
   url: string;
+  accountUrl?: string;
 }): EmailMessage {
+  const accountUrl = opts.accountUrl || DEFAULT_ACCOUNT_URL;
   const subject = `Új bejegyzés: ${opts.dayTitle} — Útirány Online`;
-  const dateLine = opts.dayDate ? ` (${opts.dayDate})` : '';
-  const text = `Új bejegyzés jelent meg az Útirány Online naplóban!\n\nUtazás: ${opts.tripTitle}\nBejegyzés: ${opts.dayTitle}${dateLine}\n\nMegtekintés: ${opts.url}`;
-  const html = wrapEmailHtml(
+  const textLines = [
+    `Új bejegyzés jelent meg a(z) ${opts.tripTitle} utazásban:`,
+    '',
     opts.dayTitle,
-    `<p style="margin:0 0 8px;">Új bejegyzés jelent meg a(z) <strong>${escapeHtml(opts.tripTitle)}</strong> utazásban${opts.dayDate ? ` (${escapeHtml(opts.dayDate)})` : ''}.</p>`,
+    ...(opts.dayDate ? [opts.dayDate] : []),
+    '',
+    `Megtekintés: ${opts.url}`,
+  ];
+  const text = textLines.join('\n') + emailWatermarkText(accountUrl);
+  const html = wrapEmailHtml(
+    `<p style="margin:0 0 12px;color:#5a625d;font-size:14px;">Új bejegyzés jelent meg a(z) <strong style="color:#1f2421;">${escapeHtml(opts.tripTitle)}</strong> utazásban:</p>
+     <h2 style="margin:0 0 6px;font-size:22px;line-height:1.3;color:#1f2421;">${escapeHtml(opts.dayTitle)}</h2>
+     ${opts.dayDate ? `<p style="margin:0;font-size:14px;color:#6c736e;">${escapeHtml(opts.dayDate)}</p>` : ''}`,
     'Bejegyzés megtekintése',
-    opts.url
+    opts.url,
+    accountUrl
   );
   return { to: opts.to, subject, text, html };
 }
@@ -167,17 +204,22 @@ export function buildCommentReplyEmail(opts: {
   originalBody: string;
   replyBody: string;
   url: string;
+  accountUrl?: string;
 }): EmailMessage {
+  const accountUrl = opts.accountUrl || DEFAULT_ACCOUNT_URL;
   const subject = `${opts.authorName} válaszolt a hozzászólásodra — Útirány Online`;
   const loc = opts.tripTitle ? `${opts.tripTitle} — ${opts.dayTitle}` : opts.dayTitle;
-  const text = `${opts.authorName} válaszolt a hozzászólásodra (${loc}):\n\nEredeti hozzászólásod: "${opts.originalBody}"\nVálasz: "${opts.replyBody}"\n\nMegtekintés: ${opts.url}`;
+  const text =
+    `${opts.authorName} válaszolt a hozzászólásodra (${loc}):\n\nEredeti hozzászólásod: "${opts.originalBody}"\nVálasz: "${opts.replyBody}"\n\nMegtekintés: ${opts.url}` +
+    emailWatermarkText(accountUrl);
   const html = wrapEmailHtml(
-    `${opts.authorName} válaszolt a hozzászólásodra`,
-    `<p style="margin:0 0 10px;color:#5a625d;">${escapeHtml(loc)}</p>
-     <blockquote style="margin:0 0 12px;padding:8px 12px;border-left:3px solid #c9c1b4;color:#5a625d;background:#f2eee6;border-radius:6px;">${escapeHtml(opts.originalBody)}</blockquote>
+    `<h2 style="margin:0 0 6px;font-size:20px;color:#1f2421;">${escapeHtml(opts.authorName)} válaszolt a hozzászólásodra</h2>
+     <p style="margin:0 0 14px;font-size:13px;color:#6c736e;">${escapeHtml(loc)}</p>
+     <blockquote style="margin:0 0 12px;padding:10px 14px;border-left:3px solid #c9c1b4;color:#5a625d;background:#f7f4ee;border-radius:6px;font-size:14px;">${escapeHtml(opts.originalBody)}</blockquote>
      <p style="margin:0;white-space:pre-wrap;">${escapeHtml(opts.replyBody)}</p>`,
     'Válasz megtekintése',
-    opts.url
+    opts.url,
+    accountUrl
   );
   return { to: opts.to, subject, text, html };
 }
@@ -189,16 +231,45 @@ export function buildAdminNewCommentEmail(opts: {
   dayTitle: string;
   commentBody: string;
   url: string;
+  accountUrl?: string;
 }): EmailMessage {
+  const accountUrl = opts.accountUrl || DEFAULT_ACCOUNT_URL;
   const subject = `Új hozzászólás: ${opts.dayTitle} — Útirány Online`;
   const loc = opts.tripTitle ? `${opts.tripTitle} — ${opts.dayTitle}` : opts.dayTitle;
-  const text = `${opts.authorName} hozzászólt ehhez a bejegyzéshez (${loc}):\n\n"${opts.commentBody}"\n\nMegtekintés: ${opts.url}`;
+  const text =
+    `${opts.authorName} hozzászólt ehhez a bejegyzéshez (${loc}):\n\n"${opts.commentBody}"\n\nMegtekintés: ${opts.url}` +
+    emailWatermarkText(accountUrl);
   const html = wrapEmailHtml(
-    `Új hozzászólás: ${opts.authorName}`,
-    `<p style="margin:0 0 10px;color:#5a625d;">${escapeHtml(loc)}</p>
-     <p style="margin:0;white-space:pre-wrap;padding:10px 12px;background:#ffffff;border:1px solid #e7e1d6;border-radius:8px;">${escapeHtml(opts.commentBody)}</p>`,
+    `<h2 style="margin:0 0 6px;font-size:20px;color:#1f2421;">Új hozzászólás: ${escapeHtml(opts.authorName)}</h2>
+     <p style="margin:0 0 14px;font-size:13px;color:#6c736e;">${escapeHtml(loc)}</p>
+     <p style="margin:0;white-space:pre-wrap;padding:12px 14px;background:#faf8f4;border:1px solid #e6dfd3;border-radius:8px;">${escapeHtml(opts.commentBody)}</p>`,
     'Hozzászólás megtekintése',
-    opts.url
+    opts.url,
+    accountUrl
+  );
+  return { to: opts.to, subject, text, html };
+}
+
+export function buildAdminPendingRegistrationEmail(opts: {
+  to: string;
+  requesterName: string;
+  requesterEmail: string;
+  adminUrl: string;
+  accountUrl?: string;
+}): EmailMessage {
+  const accountUrl = opts.accountUrl || DEFAULT_ACCOUNT_URL;
+  const display = opts.requesterName.trim() || opts.requesterEmail;
+  const subject = `Új hozzáférési kérelem: ${display} — Útirány Online`;
+  const text =
+    `Új hozzáférési kérelem érkezett az Útirány Online oldalra:\n\nNév: ${display}\nE-mail: ${opts.requesterEmail}\n\nFelhasználók kezelése: ${opts.adminUrl}` +
+    emailWatermarkText(accountUrl);
+  const html = wrapEmailHtml(
+    `<p style="margin:0 0 10px;color:#5a625d;font-size:14px;">Új hozzáférési kérelem vár jóváhagyásra:</p>
+     <h2 style="margin:0 0 4px;font-size:20px;color:#1f2421;">${escapeHtml(display)}</h2>
+     <p style="margin:0;font-size:14px;color:#6c736e;">${escapeHtml(opts.requesterEmail)}</p>`,
+    'Felhasználók kezelése',
+    opts.adminUrl,
+    accountUrl
   );
   return { to: opts.to, subject, text, html };
 }

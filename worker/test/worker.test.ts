@@ -12,7 +12,10 @@ import {
   sortPhotos,
 } from '../src/drive.ts';
 import {
+  buildAccountUrl,
   buildAdminNewCommentEmail,
+  buildAdminPendingRegistrationEmail,
+  buildAdminUsersUrl,
   buildCommentReplyEmail,
   buildDayPostUrl,
   buildNewPostEmail,
@@ -197,15 +200,34 @@ test('notification helpers build links, emails, and skip unconfigured channels s
     'https://sangeraf.github.io/utiranyonline/#/utazas/trip-1/nap/day-1?comment=42'
   );
 
+  const accountUrl = buildAccountUrl({ SITE_URL: 'https://sangeraf.github.io/utiranyonline/' });
+  const adminUrl = buildAdminUsersUrl({ SITE_URL: 'https://sangeraf.github.io/utiranyonline/' });
+  assert.equal(accountUrl, 'https://sangeraf.github.io/utiranyonline/#/fiokom');
+  assert.equal(adminUrl, 'https://sangeraf.github.io/utiranyonline/#/admin/felhasznalok');
+
   const postMail = buildNewPostEmail({
     to: 'reader@example.com',
     tripTitle: 'Olaszország',
     dayTitle: '1. nap – Róma',
     dayDate: '2026.07.12',
     url,
+    accountUrl,
   });
   assert.match(postMail.subject, /Róma/);
-  assert.match(postMail.html, /https:\/\/sangeraf\.github\.io\/utiranyonline\//);
+  assert.match(postMail.html, /Új bejegyzés jelent meg a\(z\)/);
+  assert.match(postMail.html, /Ez egy automatikus email\. Értesítések kezelése:/);
+  assert.match(postMail.text, /Ez egy automatikus email\. Értesítések kezelése:/);
+
+  const regMail = buildAdminPendingRegistrationEmail({
+    to: 'admin@example.com',
+    requesterName: 'Béla',
+    requesterEmail: 'bela@example.com',
+    adminUrl,
+    accountUrl,
+  });
+  assert.match(regMail.subject, /Béla/);
+  assert.match(regMail.html, /bela@example\.com/);
+  assert.match(regMail.html, /Ez egy automatikus email\. Értesítések kezelése:/);
 
   const replyMail = buildCommentReplyEmail({
     to: 'author@example.com',

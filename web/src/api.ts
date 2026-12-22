@@ -151,24 +151,21 @@ export async function submitAccessRequest(requestToken: string): Promise<void> {
   });
 }
 
-export async function loginWithGoogleCredential(
-  credential: string
-): Promise<{ user: UserInfo; isFirstLogin: boolean }> {
+export async function loginWithGoogleCredential(credential: string): Promise<UserInfo> {
   if (CONFIG.demoMode) {
     setTokens('demo-token', 'demo-media-token');
-    return { user: DEMO_USER, isFirstLogin: false };
+    return DEMO_USER;
   }
   const res = await apiFetch<{
     token: string;
     mediaToken: string;
-    isFirstLogin?: boolean;
     user: UserInfo;
   }>('/api/auth/google', {
     method: 'POST',
     body: JSON.stringify({ credential }),
   });
   setTokens(res.token, res.mediaToken);
-  return { user: res.user, isFirstLogin: Boolean(res.isFirstLogin) };
+  return res.user;
 }
 
 export async function deleteMyAccount(credential: string): Promise<void> {

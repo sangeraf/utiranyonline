@@ -289,11 +289,7 @@ function renderLogin(
     demoBtn.className = 'btn btn-primary';
     demoBtn.textContent = 'Bejelentkezés (Demó mód)';
     demoBtn.addEventListener('click', async () => {
-      const res = await loginWithGoogleCredential('demo');
-      currentUser = res.user;
-      if (res.isFirstLogin) {
-        window.location.hash = '#/fiokom';
-      }
+      currentUser = await loginWithGoogleCredential('demo');
       void renderCurrentRoute(false);
     });
     slot.appendChild(demoBtn);
@@ -315,11 +311,7 @@ function renderLogin(
       callback: async (response) => {
         try {
           slot.innerHTML = '<div class="spinner"></div>';
-          const res = await loginWithGoogleCredential(response.credential);
-          currentUser = res.user;
-          if (res.isFirstLogin) {
-            window.location.hash = '#/fiokom';
-          }
+          currentUser = await loginWithGoogleCredential(response.credential);
           void renderCurrentRoute(false);
         } catch (err) {
           handleLoginError(err);

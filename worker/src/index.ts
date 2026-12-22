@@ -15,6 +15,7 @@ import {
   deleteSelfAccount,
   ensureUserOnLogin,
   getAdminCommentSubscriberEmails,
+  getAllAdminEmails,
   getAuthorizedUser,
   getCommentReplyRecipient,
   getDayNotification,
@@ -31,7 +32,10 @@ import {
   updateUserNotificationPrefs,
 } from './db';
 import {
+  buildAccountUrl,
   buildAdminNewCommentEmail,
+  buildAdminPendingRegistrationEmail,
+  buildAdminUsersUrl,
   buildCommentReplyEmail,
   buildDayPostUrl,
   buildNewPostEmail,
@@ -427,6 +431,7 @@ async function executeDayPublish(
     getNewPostSubscriberEmails(db),
   ]);
 
+  const accountUrl = buildAccountUrl(env);
   const emailMessages = subscriberEmails.map((to) =>
     buildNewPostEmail({
       to,
@@ -434,6 +439,7 @@ async function executeDayPublish(
       dayTitle: day.title,
       dayDate: day.date,
       url: postUrl,
+      accountUrl,
     })
   );
   const emailStats = await sendEmailsBatch(env, emailMessages);
@@ -525,9 +531,9 @@ export default {
 
         const googleUser = await verifyGoogleIdToken(body.credential, env.GOOGLE_CLIENT_ID);
         const db = requireDb(env);
-        const loginResult = await ensureUserOnLogin(db, env, googleUser);
+        const authUser = await ensureUserOnLogin(db, env, googleUser);
 
-        if (!loginResult) {
+        if (!authUser) {
           const [alreadyRequested, requestToken] = await Promise.all([
             hasPendingAccessRequest(db, googleUser.email),
             signJwt({ ...googleUser, scope: 'access_request' }, env.SESSION_SECRET, 600),
@@ -545,8 +551,6 @@ export default {
           );
         }
 
-        const { user: authUser, isFirstLogin } = loginResult;
-
         const tokenPayload = {
           userId: authUser.id,
           email: authUser.email,
@@ -563,7 +567,6 @@ export default {
           {
             token,
             mediaToken,
-            isFirstLogin,
             user: serializeAuthUser(authUser, pendingRequestsCount),
           },
           request,
@@ -587,11 +590,35 @@ export default {
           );
         }
         const db = requireDb(env);
-        await createAccessRequest(db, {
+        const isNewRequest = await createAccessRequest(db, {
           email: claims.email,
           name: claims.name,
           picture: claims.picture,
         });
+        if (isNewRequest && env.EMAIL_WEBHOOK_URL?.trim()) {
+          ctx.waitUntil(
+            (async () => {
+              try {
+                const adminEmails = await getAllAdminEmails(db, env);
+                if (adminEmails.length === 0) return;
+                const adminUrl = buildAdminUsersUrl(env);
+                const accountUrl = buildAccountUrl(env);
+                const messages = adminEmails.map((to) =>
+                  buildAdminPendingRegistrationEmail({
+                    to,
+                    requesterName: claims.name,
+                    requesterEmail: claims.email,
+                    adminUrl,
+                    accountUrl,
+                  })
+                );
+                await sendEmailsBatch(env, messages);
+              } catch (err) {
+                console.error('Pending registration admin notification error:', err);
+              }
+            })()
+          );
+        }
         return jsonResponse({ ok: true }, request, env);
       }
 
@@ -874,6 +901,7 @@ export default {
                     ? buildDayPostUrl(env, resolvedTripId, dayId, comment.id)
                     : buildDayPostUrl(env, '', dayId, comment.id);
 
+                  const accountUrl = buildAccountUrl(env);
                   const messages: EmailMessage[] = [];
                   const sentTo = new Set<string>();
 
@@ -888,6 +916,7 @@ export default {
                         originalBody: replyRecipient.body,
                         replyBody: comment.body,
                         url: postUrl,
+                        accountUrl,
                       })
                     );
                   }
@@ -903,6 +932,7 @@ export default {
                         dayTitle,
                         commentBody: comment.body,
                         url: postUrl,
+                        accountUrl,
                       })
                     );
                   }

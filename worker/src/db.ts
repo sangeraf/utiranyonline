@@ -192,7 +192,7 @@ export async function ensureUserOnLogin(
   db: D1Database,
   env: Pick<Env, 'ADMIN_EMAILS'>,
   googleUser: UserInfo
-): Promise<{ user: AuthUser; isFirstLogin: boolean } | null> {
+): Promise<AuthUser | null> {
   await ensureUserColumns(db);
   const email = googleUser.email.trim().toLowerCase();
   const superAdmin = isAdminEmail(email, env);
@@ -209,8 +209,8 @@ export async function ensureUserOnLogin(
     }
     const inserted = await db
       .prepare(
-        `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, created_at, last_login_at)
-         VALUES (?, ?, ?, 1, 1, NULL, ?, ?)
+        `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, notify_new_posts, notify_comment_replies, notify_all_comments, created_at, last_login_at)
+         VALUES (?, ?, ?, 1, 1, NULL, 1, 1, 1, ?, ?)
          RETURNING *`
       )
       .bind(email, googleUser.name, googleUser.picture ?? null, now, now)
@@ -218,14 +218,12 @@ export async function ensureUserOnLogin(
     if (!inserted) {
       throw new Error('Nem sikerült létrehozni az admin felhasználót.');
     }
-    return { user: toAuthUser(inserted, getAdminEmailSet(env)), isFirstLogin: true };
+    return toAuthUser(inserted, getAdminEmailSet(env));
   }
 
   if (!superAdmin && existing.is_allowed !== 1) {
     return null;
   }
-
-  const isFirstLogin = !existing.last_login_at;
 
   const updated = await db
     .prepare(
@@ -244,10 +242,7 @@ export async function ensureUserOnLogin(
     )
     .first<UserRow>();
 
-  return {
-    user: toAuthUser(updated || existing, getAdminEmailSet(env), googleUser),
-    isFirstLogin,
-  };
+  return toAuthUser(updated || existing, getAdminEmailSet(env), googleUser);
 }
 
 export async function hasPendingAccessRequest(
@@ -265,32 +260,34 @@ export async function hasPendingAccessRequest(
   return Boolean(row);
 }
 
-export async function createAccessRequest(db: D1Database, info: UserInfo): Promise<void> {
+export async function createAccessRequest(db: D1Database, info: UserInfo): Promise<boolean> {
   await ensureUserColumns(db);
   const email = info.email.trim().toLowerCase();
   const now = new Date().toISOString();
 
   const existing = await db
-    .prepare('SELECT id, is_allowed FROM users WHERE email = ?')
+    .prepare('SELECT id, is_allowed, access_requested_at FROM users WHERE email = ?')
     .bind(email)
-    .first<{ id: number; is_allowed: number }>();
+    .first<{ id: number; is_allowed: number; access_requested_at: string | null }>();
 
   if (existing) {
-    if (existing.is_allowed === 1) return;
+    if (existing.is_allowed === 1) return false;
+    const wasAlreadyPending = Boolean(existing.access_requested_at);
     await db
       .prepare('UPDATE users SET name = ?, picture = ?, access_requested_at = ? WHERE id = ?')
       .bind(info.name, info.picture ?? null, now, existing.id)
       .run();
-    return;
+    return !wasAlreadyPending;
   }
 
   await db
     .prepare(
-      `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, created_at, last_login_at)
-       VALUES (?, ?, ?, 0, 0, ?, ?, NULL)`
+      `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, notify_new_posts, notify_comment_replies, notify_all_comments, created_at, last_login_at)
+       VALUES (?, ?, ?, 0, 0, ?, 1, 1, 1, ?, NULL)`
     )
     .bind(email, info.name, info.picture ?? null, now, now)
     .run();
+  return true;
 }
 
 export async function countPendingRequests(db: D1Database): Promise<number> {
@@ -323,8 +320,7 @@ export async function getAuthorizedUser(
   if (!row) {
     const superAdmin = superAdmins.has(claims.email.trim().toLowerCase());
     if (!superAdmin) return null;
-    const loginRes = await ensureUserOnLogin(db, env, claims);
-    return loginRes?.user ?? null;
+    return ensureUserOnLogin(db, env, claims);
   }
 
   const superAdmin = superAdmins.has(row.email.toLowerCase());
@@ -375,8 +371,8 @@ export async function addManagedUser(
 
   const inserted = await db
     .prepare(
-      `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, created_at, last_login_at)
-       VALUES (?, '', NULL, 1, 0, NULL, ?, NULL)
+      `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, notify_new_posts, notify_comment_replies, notify_all_comments, created_at, last_login_at)
+       VALUES (?, '', NULL, 1, 0, NULL, 1, 1, 1, ?, NULL)
        RETURNING *`
     )
     .bind(email, now)
@@ -957,6 +953,22 @@ export async function getAdminCommentSubscriberEmails(
       return isAdmin;
     })
     .map((r) => r.email.trim().toLowerCase());
+}
+
+export async function getAllAdminEmails(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>
+): Promise<string[]> {
+  await ensureUserColumns(db);
+  const emails = new Set<string>(getAdminEmailSet(env));
+  const res = await db
+    .prepare('SELECT email FROM users WHERE is_allowed = 1 AND is_admin = 1')
+    .all<{ email: string }>();
+  for (const row of res.results || []) {
+    const email = row.email.trim().toLowerCase();
+    if (email) emails.add(email);
+  }
+  return Array.from(emails);
 }
 
 export async function getDaySocial(
