@@ -120,6 +120,7 @@ export interface DriveFile {
     time?: string;
     width?: number;
     height?: number;
+    rotation?: number;
   };
   videoMediaMetadata?: {
     width?: number;

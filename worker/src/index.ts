@@ -323,6 +323,14 @@ async function buildDayDetail(
     const durationNum = p.videoMediaMetadata?.durationMillis
       ? Number(p.videoMediaMetadata.durationMillis)
       : null;
+    const rawW = video
+      ? (p.videoMediaMetadata?.width ?? null)
+      : (p.imageMediaMetadata?.width ?? null);
+    const rawH = video
+      ? (p.videoMediaMetadata?.height ?? null)
+      : (p.imageMediaMetadata?.height ?? null);
+    const rot = video ? 0 : (p.imageMediaMetadata?.rotation ?? 0);
+    const swapped = rot === 1 || rot === 3;
     return {
       id: p.id,
       name: p.name,
@@ -330,12 +338,8 @@ async function buildDayDetail(
       durationMs: durationNum !== null && Number.isFinite(durationNum) ? durationNum : null,
       caption: p.description?.trim() || null,
       takenAt: p.imageMediaMetadata?.time || null,
-      width: video
-        ? (p.videoMediaMetadata?.width ?? null)
-        : (p.imageMediaMetadata?.width ?? null),
-      height: video
-        ? (p.videoMediaMetadata?.height ?? null)
-        : (p.imageMediaMetadata?.height ?? null),
+      width: swapped ? rawH : rawW,
+      height: swapped ? rawW : rawH,
       v: mediaVersion(p),
     };
   });

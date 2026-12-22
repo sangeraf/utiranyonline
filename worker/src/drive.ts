@@ -116,7 +116,7 @@ export class DriveClient {
     }
     const q = qParts.join(' and ');
     const fields =
-      'nextPageToken,files(id,name,mimeType,description,modifiedTime,md5Checksum,thumbnailLink,imageMediaMetadata(time,width,height),videoMediaMetadata(width,height,durationMillis))';
+      'nextPageToken,files(id,name,mimeType,description,modifiedTime,md5Checksum,thumbnailLink,imageMediaMetadata(time,width,height,rotation),videoMediaMetadata(width,height,durationMillis))';
 
     const all: DriveFile[] = [];
     let pageToken: string | undefined;
