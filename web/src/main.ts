@@ -1,0 +1,422 @@
+import './styles.css';
+import {
+  ApiError,
+  clearTokens,
+  fetchCurrentUser,
+  fetchDayDetail,
+  fetchTripDetail,
+  fetchTrips,
+  getSessionToken,
+  loginWithGoogleCredential,
+  mediaUrl,
+} from './api';
+import { Lightbox } from './components/lightbox';
+import { CONFIG } from './config';
+import type { DayDetail, TripDetail, TripSummary, UserInfo } from './types';
+
+const app = document.getElementById('app') as HTMLDivElement;
+const lightbox = new Lightbox();
+
+let currentUser: UserInfo | null = null;
+let tripsReversed = localStorage.getItem('utirany_trips_reversed') === '1';
+let daysReversed = localStorage.getItem('utirany_days_reversed') === '1';
+let isRefreshing = false;
+
+const COMPASS_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <circle cx="12" cy="12" r="10"/>
+  <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
+</svg>`;
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+type Route =
+  | { name: 'trips' }
+  | { name: 'trip'; tripId: string }
+  | { name: 'day'; tripId: string; dayId: string };
+
+function parseRoute(): Route {
+  const hash = window.location.hash.replace(/^#/, '') || '/';
+  const dayMatch = hash.match(/^\/utazas\/([^/]+)\/nap\/([^/]+)$/);
+  if (dayMatch) {
+    return {
+      name: 'day',
+      tripId: decodeURIComponent(dayMatch[1]),
+      dayId: decodeURIComponent(dayMatch[2]),
+    };
+  }
+  const tripMatch = hash.match(/^\/utazas\/([^/]+)$/);
+  if (tripMatch) {
+    return { name: 'trip', tripId: decodeURIComponent(tripMatch[1]) };
+  }
+  return { name: 'trips' };
+}
+
+function renderShell(contentHtml: string): HTMLElement {
+  const user = currentUser!;
+  const initial = (user.name || user.email || '?').charAt(0).toUpperCase();
+  const avatarHtml = user.picture
+    ? `<img class="user-avatar" src="${escapeHtml(user.picture)}" alt="" referrerpolicy="no-referrer" />`
+    : `<span class="user-avatar">${escapeHtml(initial)}</span>`;
+
+  app.innerHTML = `
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="#/">
+          ${COMPASS_SVG}
+          <span>Útirány Online</span>
+        </a>
+        <div class="header-actions">
+          <button type="button" class="btn" id="refresh-btn" ${isRefreshing ? 'disabled' : ''}>
+            &#8635; Frissítés
+          </button>
+          <span class="user-pill" title="${escapeHtml(user.email)}">
+            ${avatarHtml}
+            <span class="user-name-text">${escapeHtml(user.name)}</span>
+          </span>
+          <button type="button" class="btn" id="logout-btn">Kilépés</button>
+        </div>
+      </div>
+    </header>
+    <main class="main-container" id="page-content">
+      ${contentHtml}
+    </main>
+  `;
+
+  document.getElementById('refresh-btn')?.addEventListener('click', () => {
+    void renderCurrentRoute(true);
+  });
+
+  document.getElementById('logout-btn')?.addEventListener('click', () => {
+    clearTokens();
+    currentUser = null;
+    window.google?.accounts.id.disableAutoSelect();
+    renderLogin();
+  });
+
+  return document.getElementById('page-content') as HTMLElement;
+}
+
+function renderLoading(message = 'Betöltés...'): void {
+  renderShell(`
+    <div class="state-box">
+      <div class="spinner"></div>
+      <div>${escapeHtml(message)}</div>
+    </div>
+  `);
+}
+
+function renderError(message: string): void {
+  renderShell(`
+    <div class="state-box">
+      <div class="error-banner" style="max-width:520px;margin:0 auto 1rem;">${escapeHtml(message)}</div>
+      <a class="btn" href="#/">Vissza az utazásokhoz</a>
+    </div>
+  `);
+}
+
+function renderLogin(errorMessage?: string): void {
+  app.innerHTML = `
+    <div class="login-shell">
+      <div class="login-card">
+        <div class="login-logo">${COMPASS_SVG}</div>
+        <h1>Útirány Online</h1>
+        <p>Az utazási napló megtekintéséhez jelentkezz be az engedélyezett Google-fiókoddal.</p>
+        <div class="google-btn-slot" id="google-signin-slot"></div>
+        ${errorMessage ? `<div class="error-banner">${escapeHtml(errorMessage)}</div>` : ''}
+      </div>
+    </div>
+  `;
+
+  const slot = document.getElementById('google-signin-slot') as HTMLElement;
+
+  if (CONFIG.demoMode) {
+    const demoBtn = document.createElement('button');
+    demoBtn.type = 'button';
+    demoBtn.className = 'btn btn-primary';
+    demoBtn.textContent = 'Bejelentkezés (Demó mód)';
+    demoBtn.addEventListener('click', async () => {
+      const res = await loginWithGoogleCredential('demo');
+      currentUser = res.user;
+      void renderCurrentRoute(false);
+    });
+    slot.appendChild(demoBtn);
+    return;
+  }
+
+  if (!CONFIG.googleClientId) {
+    slot.innerHTML = `<div class="error-banner">Hiányzik a Google Client ID beállítás (VITE_GOOGLE_CLIENT_ID).</div>`;
+    return;
+  }
+
+  const mountGoogleButton = () => {
+    if (!window.google?.accounts?.id) {
+      window.setTimeout(mountGoogleButton, 150);
+      return;
+    }
+    window.google.accounts.id.initialize({
+      client_id: CONFIG.googleClientId,
+      callback: async (response) => {
+        try {
+          slot.innerHTML = '<div class="spinner"></div>';
+          const res = await loginWithGoogleCredential(response.credential);
+          currentUser = res.user;
+          void renderCurrentRoute(false);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Sikertelen bejelentkezés.';
+          renderLogin(msg);
+        }
+      },
+    });
+    window.google.accounts.id.renderButton(slot, {
+      theme: 'outline',
+      size: 'large',
+      text: 'signin_with',
+      shape: 'pill',
+      locale: 'hu',
+      width: 280,
+    });
+  };
+
+  mountGoogleButton();
+}
+
+function renderTripsView(trips: TripSummary[]): void {
+  const ordered = tripsReversed ? [...trips].reverse() : trips;
+  const orderLabel = tripsReversed ? 'Sorrend: Legrégebbi elöl' : 'Sorrend: Legújabb elöl';
+
+  const cardsHtml =
+    ordered.length === 0
+      ? `<div class="state-box">Még nincs utazás a Google Drive fő mappájában.</div>`
+      : `<div class="card-grid">
+          ${ordered
+            .map((trip) => {
+              const coverHtml = trip.cover
+                ? `<img src="${escapeHtml(mediaUrl(trip.cover, 'thumb'))}" alt="${escapeHtml(trip.title)}" loading="lazy" />`
+                : `<div class="card-placeholder">${escapeHtml(trip.title.charAt(0).toUpperCase())}</div>`;
+              const dayText = `${trip.dayCount} nap`;
+              return `
+                <a class="card" href="#/utazas/${encodeURIComponent(trip.id)}">
+                  <div class="card-media">${coverHtml}</div>
+                  <div class="card-body">
+                    <h2 class="card-title">${escapeHtml(trip.title)}</h2>
+                    <div class="card-meta">${escapeHtml(dayText)}</div>
+                  </div>
+                </a>
+              `;
+            })
+            .join('')}
+        </div>`;
+
+  const container = renderShell(`
+    <div class="page-toolbar">
+      <div>
+        <h1 class="page-title">Utazások</h1>
+        <p class="page-subtitle">${ordered.length} utazás a naplóban</p>
+      </div>
+      <button type="button" class="btn" id="reverse-trips-btn">&#8645; ${escapeHtml(orderLabel)}</button>
+    </div>
+    ${cardsHtml}
+  `);
+
+  container.querySelector('#reverse-trips-btn')?.addEventListener('click', () => {
+    tripsReversed = !tripsReversed;
+    localStorage.setItem('utirany_trips_reversed', tripsReversed ? '1' : '0');
+    renderTripsView(trips);
+  });
+}
+
+function renderTripView(trip: TripDetail): void {
+  const orderedDays = daysReversed ? [...trip.days].reverse() : trip.days;
+  const orderLabel = daysReversed ? 'Sorrend: Utolsó nap elöl' : 'Sorrend: Első nap elöl';
+
+  const heroHtml = trip.cover
+    ? `<div class="trip-hero"><img src="${escapeHtml(mediaUrl(trip.cover, 'thumb'))}" alt="${escapeHtml(trip.title)}" /></div>`
+    : '';
+
+  const daysHtml =
+    orderedDays.length === 0
+      ? `<div class="state-box">Ebben az utazásban még nincsenek napok.</div>`
+      : `<div class="card-grid">
+          ${orderedDays
+            .map((day) => {
+              const coverHtml = day.cover
+                ? `<img src="${escapeHtml(mediaUrl(day.cover, 'thumb'))}" alt="${escapeHtml(day.title)}" loading="lazy" />`
+                : `<div class="card-placeholder">${escapeHtml(day.title.charAt(0).toUpperCase())}</div>`;
+              const metaParts = [day.date, `${day.photoCount} fotó`].filter(Boolean);
+              return `
+                <a class="card" href="#/utazas/${encodeURIComponent(trip.id)}/nap/${encodeURIComponent(day.id)}">
+                  <div class="card-media">${coverHtml}</div>
+                  <div class="card-body">
+                    <h2 class="card-title">${escapeHtml(day.title)}</h2>
+                    <div class="card-meta">${escapeHtml(metaParts.join(' • '))}</div>
+                  </div>
+                </a>
+              `;
+            })
+            .join('')}
+        </div>`;
+
+  const container = renderShell(`
+    <a class="back-link" href="#/">&larr; Összes utazás</a>
+    ${heroHtml}
+    <div class="page-toolbar">
+      <div>
+        <h1 class="page-title">${escapeHtml(trip.title)}</h1>
+        <p class="page-subtitle">${trip.days.length} nap</p>
+      </div>
+      <button type="button" class="btn" id="reverse-days-btn">&#8645; ${escapeHtml(orderLabel)}</button>
+    </div>
+    ${daysHtml}
+  `);
+
+  container.querySelector('#reverse-days-btn')?.addEventListener('click', () => {
+    daysReversed = !daysReversed;
+    localStorage.setItem('utirany_days_reversed', daysReversed ? '1' : '0');
+    renderTripView(trip);
+  });
+}
+
+function renderDayView(day: DayDetail): void {
+  const galleryHtml =
+    day.photos.length === 0
+      ? ''
+      : `
+        <section class="gallery-section">
+          <h2 class="gallery-heading">Fotók (${day.photos.length})</h2>
+          <div class="photo-grid">
+            ${day.photos
+              .map(
+                (photo, idx) => `
+                  <figure class="photo-card" data-photo-idx="${idx}">
+                    <div class="photo-thumb-wrap">
+                      <img
+                        src="${escapeHtml(mediaUrl({ id: photo.id, v: photo.v }, 'thumb'))}"
+                        alt="${escapeHtml(photo.caption || photo.name)}"
+                        loading="lazy"
+                      />
+                    </div>
+                    ${
+                      photo.caption
+                        ? `<figcaption class="photo-caption">${escapeHtml(photo.caption)}</figcaption>`
+                        : ''
+                    }
+                  </figure>
+                `
+              )
+              .join('')}
+          </div>
+        </section>
+      `;
+
+  const navHtml =
+    day.prevDay || day.nextDay
+      ? `
+        <nav class="day-nav" aria-label="Napok közötti léptetés">
+          <div>
+            ${
+              day.prevDay
+                ? `<a href="#/utazas/${encodeURIComponent(day.tripId)}/nap/${encodeURIComponent(day.prevDay.id)}">&larr; ${escapeHtml(day.prevDay.title)}</a>`
+                : ''
+            }
+          </div>
+          <div>
+            ${
+              day.nextDay
+                ? `<a href="#/utazas/${encodeURIComponent(day.tripId)}/nap/${encodeURIComponent(day.nextDay.id)}">${escapeHtml(day.nextDay.title)} &rarr;</a>`
+                : ''
+            }
+          </div>
+        </nav>
+      `
+      : '';
+
+  const container = renderShell(`
+    <article class="article-wrap">
+      <a class="back-link" href="#/utazas/${encodeURIComponent(day.tripId)}">&larr; ${escapeHtml(day.tripTitle)}</a>
+      <header class="article-header">
+        <h1 class="article-title">${escapeHtml(day.title)}</h1>
+        ${day.date ? `<p class="article-date">${escapeHtml(day.date)}</p>` : ''}
+      </header>
+      <div class="article-content">
+        ${day.html || '<p><em>Ehhez a naphoz még nincs szöveges bejegyzés.</em></p>'}
+      </div>
+      ${galleryHtml}
+      ${navHtml}
+    </article>
+  `);
+
+  container.querySelectorAll<HTMLElement>('.photo-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      const idx = Number(card.dataset.photoIdx || 0);
+      lightbox.open(day.photos, idx);
+    });
+  });
+}
+
+async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
+  if (!currentUser) {
+    renderLogin();
+    return;
+  }
+
+  isRefreshing = forceRefresh;
+  renderLoading(forceRefresh ? 'Frissítés a Google Drive-ról...' : 'Betöltés...');
+
+  const route = parseRoute();
+  try {
+    if (route.name === 'trips') {
+      const trips = await fetchTrips(forceRefresh);
+      isRefreshing = false;
+      renderTripsView(trips);
+    } else if (route.name === 'trip') {
+      const trip = await fetchTripDetail(route.tripId, forceRefresh);
+      isRefreshing = false;
+      renderTripView(trip);
+    } else {
+      const day = await fetchDayDetail(route.tripId, route.dayId, forceRefresh);
+      isRefreshing = false;
+      renderDayView(day);
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  } catch (err) {
+    isRefreshing = false;
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      clearTokens();
+      currentUser = null;
+      renderLogin(err.message);
+      return;
+    }
+    renderError(err instanceof Error ? err.message : 'Hiba történt a betöltés közben.');
+  }
+}
+
+async function bootstrap(): Promise<void> {
+  window.addEventListener('hashchange', () => {
+    lightbox.close();
+    void renderCurrentRoute(false);
+  });
+
+  if (!getSessionToken()) {
+    renderLogin();
+    return;
+  }
+
+  try {
+    currentUser = await fetchCurrentUser(false);
+    void renderCurrentRoute(false);
+  } catch (err) {
+    clearTokens();
+    currentUser = null;
+    const msg = err instanceof ApiError && err.status === 403 ? err.message : undefined;
+    renderLogin(msg);
+  }
+}
+
+void bootstrap();

@@ -1,0 +1,14 @@
+name = "utiranyonline-api"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+# Non-secret configuration (fill in your own values before deploying):
+[vars]
+DRIVE_ROOT_FOLDER_ID = ""
+GOOGLE_CLIENT_ID = ""
+ALLOWED_ORIGIN = "https://sangeraf.github.io"
+ADMIN_EMAILS = ""
+
+# Secrets (set via `npx wrangler secret put <NAME>`):
+# - GOOGLE_SERVICE_ACCOUNT_JSON : full JSON content of your Google Service Account key file
+# - SESSION_SECRET              : random 32+ char secret string for signing session tokens

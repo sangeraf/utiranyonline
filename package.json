@@ -1,0 +1,13 @@
+{
+  "name": "utiranyonline",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "install:all": "npm --prefix web install && npm --prefix worker install",
+    "dev:web": "npm --prefix web run dev",
+    "dev:worker": "npm --prefix worker run dev",
+    "build:web": "npm --prefix web run build",
+    "typecheck": "npm --prefix web run typecheck && npm --prefix worker run typecheck",
+    "test": "npm --prefix worker test && npm --prefix web test"
+  }
+}
