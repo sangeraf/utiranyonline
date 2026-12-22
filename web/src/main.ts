@@ -1,4 +1,5 @@
 import './styles.css';
+import logoUrl from './assets/logo.jpg';
 import {
   ApiError,
   clearTokens,
@@ -21,11 +22,6 @@ let currentUser: UserInfo | null = null;
 let tripsReversed = localStorage.getItem('utirany_trips_reversed') === '1';
 let daysReversed = localStorage.getItem('utirany_days_reversed') === '1';
 let isRefreshing = false;
-
-const COMPASS_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <circle cx="12" cy="12" r="10"/>
-  <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
-</svg>`;
 
 function escapeHtml(text: string): string {
   return text
@@ -69,7 +65,7 @@ function renderShell(contentHtml: string): HTMLElement {
     <header class="site-header">
       <div class="header-inner">
         <a class="brand" href="#/">
-          ${COMPASS_SVG}
+          <img class="brand-logo" src="${logoUrl}" alt="Útirány Online" />
           <span>Útirány Online</span>
         </a>
         <div class="header-actions">
@@ -125,7 +121,7 @@ function renderLogin(errorMessage?: string): void {
   app.innerHTML = `
     <div class="login-shell">
       <div class="login-card">
-        <div class="login-logo">${COMPASS_SVG}</div>
+        <img class="login-logo" src="${logoUrl}" alt="Útirány Online" />
         <h1>Útirány Online</h1>
         <p>Az utazási napló megtekintéséhez jelentkezz be az engedélyezett Google-fiókoddal.</p>
         <div class="google-btn-slot" id="google-signin-slot"></div>

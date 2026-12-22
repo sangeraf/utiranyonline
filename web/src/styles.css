@@ -77,10 +77,10 @@ button {
   color: var(--ink);
 }
 
-.brand svg {
-  width: 22px;
-  height: 22px;
-  color: var(--accent);
+.brand-logo {
+  height: 36px;
+  width: auto;
+  border-radius: 8px;
   flex-shrink: 0;
 }
 
@@ -180,15 +180,10 @@ button {
 }
 
 .login-logo {
-  width: 52px;
-  height: 52px;
+  width: 150px;
+  height: auto;
   margin: 0 auto 1rem;
-  border-radius: 14px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  border-radius: 12px;
 }
 
 .login-card h1 {
