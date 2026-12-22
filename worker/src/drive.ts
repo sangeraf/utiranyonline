@@ -217,20 +217,10 @@ export function compareHuNatural(a: string, b: string): number {
 }
 
 /**
- * Sorts photos by EXIF capture time ascending (YYYY:MM:DD HH:MM:SS),
- * falling back to natural alphabetical filename order when EXIF time is missing or equal.
+ * Sorts photos alphabetically A-Z by filename (natural order).
  */
 export function sortPhotos(photos: DriveFile[]): DriveFile[] {
-  return [...photos].sort((a, b) => {
-    const timeA = a.imageMediaMetadata?.time?.trim() || '';
-    const timeB = b.imageMediaMetadata?.time?.trim() || '';
-    if (timeA && timeB && timeA !== timeB) {
-      return timeA < timeB ? -1 : 1;
-    }
-    if (timeA && !timeB) return -1;
-    if (!timeA && timeB) return 1;
-    return compareHuNatural(a.name, b.name);
-  });
+  return [...photos].sort((a, b) => compareHuNatural(a.name, b.name));
 }
 
 export function mediaVersion(file: DriveFile): string {

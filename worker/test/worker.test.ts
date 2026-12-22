@@ -102,7 +102,7 @@ not-an-email
   assert.deepEqual(Array.from(set).sort(), ['anna@gmail.com', 'gergo@example.com']);
 });
 
-test('sortPhotos orders by EXIF time first, then natural filename', () => {
+test('sortPhotos orders alphabetically A-Z by filename', () => {
   const photos: DriveFile[] = [
     { id: '1', name: 'IMG_10.jpg', mimeType: 'image/jpeg' },
     {
@@ -122,7 +122,7 @@ test('sortPhotos orders by EXIF time first, then natural filename', () => {
   const sorted = sortPhotos(photos);
   assert.deepEqual(
     sorted.map((p) => p.id),
-    ['4', '2', '3', '1']
+    ['3', '1', '4', '2']
   );
 });
 
