@@ -10,6 +10,8 @@ import {
   ensureUserOnLogin,
   getAuthorizedUser,
   getDaySocial,
+  getUserComments,
+  getUserSeenDayIds,
   hasPendingAccessRequest,
   listManagedUsers,
   toggleDayLike,
@@ -35,7 +37,12 @@ import type {
   MediaRef,
   PhotoItem,
   TripSummary,
+  UserCommentItem,
 } from './types';
+
+interface CachedTripEntry extends TripSummary {
+  days: Array<{ id: string; folderName: string }>;
+}
 
 const DATA_CACHE_TTL_SECONDS = 120; // 2 minutes for Drive listings & .txt/Docs
 const MEDIA_CACHE_TTL_SECONDS = 86400; // 24 hours for photos (versioned by v=)
@@ -171,13 +178,13 @@ async function buildDaySummary(drive: DriveClient, dayFolder: DriveFile): Promis
   };
 }
 
-async function buildTrips(drive: DriveClient, rootFolderId: string): Promise<TripSummary[]> {
+async function buildTrips(drive: DriveClient, rootFolderId: string): Promise<CachedTripEntry[]> {
   const tripFolders = (await drive.listChildren(rootFolderId, true)).sort((a, b) =>
     compareHuNatural(b.name, a.name)
   );
 
   const trips = await Promise.all(
-    tripFolders.map(async (folder): Promise<TripSummary> => {
+    tripFolders.map(async (folder): Promise<CachedTripEntry> => {
       const children = await drive.listChildren(folder.id, false);
       const dayFolders = children
         .filter(isFolder)
@@ -198,6 +205,7 @@ async function buildTrips(drive: DriveClient, rootFolderId: string): Promise<Tri
         title: folder.name,
         dayCount: dayFolders.length,
         cover,
+        days: dayFolders.map((d) => ({ id: d.id, folderName: d.name })),
       };
     })
   );
@@ -666,15 +674,99 @@ export default {
       // --- Google Drive read-only endpoints ---
       const drive = await createDriveClient(env);
 
+      // Current user's own comments with trip/day context
+      if (path === '/api/me/comments' && request.method === 'GET') {
+        const [rawComments, cachedTrips] = await Promise.all([
+          getUserComments(db, authUser.id),
+          withEdgeCache(
+            `trips-v2/${env.DRIVE_ROOT_FOLDER_ID}`,
+            DATA_CACHE_TTL_SECONDS,
+            bypassCache,
+            ctx,
+            () => buildTrips(drive, env.DRIVE_ROOT_FOLDER_ID)
+          ),
+        ]);
+
+        const dayLookup = new Map<
+          string,
+          { tripId: string; tripTitle: string; dayTitle: string }
+        >();
+        for (const t of cachedTrips) {
+          for (const d of t.days) {
+            dayLookup.set(d.id, {
+              tripId: t.id,
+              tripTitle: t.title,
+              dayTitle: d.folderName,
+            });
+          }
+        }
+
+        // Enrich with parsed day titles for trips referenced by the user's comments
+        const relevantTripIds = new Set<string>();
+        for (const c of rawComments) {
+          const info = dayLookup.get(c.dayId);
+          if (info) relevantTripIds.add(info.tripId);
+        }
+
+        await Promise.all(
+          Array.from(relevantTripIds).map(async (tripId) => {
+            const detail = await withEdgeCache(
+              `trip/${env.DRIVE_ROOT_FOLDER_ID}/${tripId}`,
+              DATA_CACHE_TTL_SECONDS,
+              bypassCache,
+              ctx,
+              () => buildTripDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId)
+            );
+            if (!detail) return;
+            for (const d of detail.days) {
+              dayLookup.set(d.id, {
+                tripId: detail.id,
+                tripTitle: detail.title,
+                dayTitle: d.title,
+              });
+            }
+          })
+        );
+
+        const comments: UserCommentItem[] = rawComments.map((c) => {
+          const loc = dayLookup.get(c.dayId);
+          return {
+            id: c.id,
+            dayId: c.dayId,
+            tripId: loc?.tripId ?? null,
+            tripTitle: loc?.tripTitle ?? null,
+            dayTitle: loc?.dayTitle ?? null,
+            body: c.body,
+            replyTo: c.replyTo,
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+          };
+        });
+
+        return jsonResponse({ comments }, request, env);
+      }
+
       // List trips
       if (path === '/api/trips' && request.method === 'GET') {
-        const trips = await withEdgeCache(
-          `trips/${env.DRIVE_ROOT_FOLDER_ID}`,
-          DATA_CACHE_TTL_SECONDS,
-          bypassCache,
-          ctx,
-          () => buildTrips(drive, env.DRIVE_ROOT_FOLDER_ID)
-        );
+        const [cachedTrips, seenDayIds] = await Promise.all([
+          withEdgeCache(
+            `trips-v2/${env.DRIVE_ROOT_FOLDER_ID}`,
+            DATA_CACHE_TTL_SECONDS,
+            bypassCache,
+            ctx,
+            () => buildTrips(drive, env.DRIVE_ROOT_FOLDER_ID)
+          ),
+          authUser.isAdmin ? Promise.resolve(new Set<string>()) : getUserSeenDayIds(db, authUser.id),
+        ]);
+
+        const trips: TripSummary[] = cachedTrips.map(({ days, ...trip }) => ({
+          ...trip,
+          seen:
+            !authUser.isAdmin &&
+            days.length > 0 &&
+            days.every((d) => seenDayIds.has(d.id)),
+        }));
+
         return jsonResponse({ trips }, request, env);
       }
 
@@ -682,17 +774,30 @@ export default {
       const tripMatch = path.match(/^\/api\/trips\/([A-Za-z0-9_-]+)$/);
       if (tripMatch && request.method === 'GET') {
         const tripId = tripMatch[1];
-        const trip = await withEdgeCache(
-          `trip/${env.DRIVE_ROOT_FOLDER_ID}/${tripId}`,
-          DATA_CACHE_TTL_SECONDS,
-          bypassCache,
-          ctx,
-          () => buildTripDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId)
-        );
+        const [trip, seenDayIds] = await Promise.all([
+          withEdgeCache(
+            `trip/${env.DRIVE_ROOT_FOLDER_ID}/${tripId}`,
+            DATA_CACHE_TTL_SECONDS,
+            bypassCache,
+            ctx,
+            () => buildTripDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId)
+          ),
+          authUser.isAdmin ? Promise.resolve(new Set<string>()) : getUserSeenDayIds(db, authUser.id),
+        ]);
         if (!trip) {
           return jsonResponse({ error: 'Az utazás nem található.' }, request, env, 404);
         }
-        return jsonResponse(trip, request, env);
+        return jsonResponse(
+          {
+            ...trip,
+            days: trip.days.map((d) => ({
+              ...d,
+              seen: !authUser.isAdmin && seenDayIds.has(d.id),
+            })),
+          },
+          request,
+          env
+        );
       }
 
       // Single day with parsed text + photos

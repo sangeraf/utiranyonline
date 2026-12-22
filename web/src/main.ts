@@ -14,6 +14,7 @@ import {
 } from './api';
 import { Lightbox } from './components/lightbox';
 import { mountAdminUsersView } from './components/adminUsersView';
+import { mountMyCommentsView } from './components/myCommentsView';
 import { mountDaySocial } from './components/socialSection';
 import { CONFIG } from './config';
 import type { AccessRequestInfo, DayDetail, TripDetail, TripSummary, UserInfo } from './types';
@@ -38,20 +39,32 @@ function escapeHtml(text: string): string {
 type Route =
   | { name: 'trips' }
   | { name: 'trip'; tripId: string }
-  | { name: 'day'; tripId: string; dayId: string }
+  | { name: 'day'; tripId: string; dayId: string; highlightCommentId?: number }
+  | { name: 'myComments' }
   | { name: 'adminUsers' };
 
 function parseRoute(): Route {
-  const hash = window.location.hash.replace(/^#/, '') || '/';
+  const rawHash = window.location.hash.replace(/^#/, '') || '/';
+  const [pathPart, queryPart] = rawHash.split('?');
+  const hash = pathPart || '/';
+  const params = new URLSearchParams(queryPart || '');
+
   if (hash === '/admin/felhasznalok') {
     return { name: 'adminUsers' };
   }
+  if (hash === '/hozzaszolasaim') {
+    return { name: 'myComments' };
+  }
   const dayMatch = hash.match(/^\/utazas\/([^/]+)\/nap\/([^/]+)$/);
   if (dayMatch) {
+    const commentParam = Number(params.get('comment'));
+    const highlightCommentId =
+      Number.isInteger(commentParam) && commentParam > 0 ? commentParam : undefined;
     return {
       name: 'day',
       tripId: decodeURIComponent(dayMatch[1]),
       dayId: decodeURIComponent(dayMatch[2]),
+      highlightCommentId,
     };
   }
   const tripMatch = hash.match(/^\/utazas\/([^/]+)$/);
@@ -76,6 +89,7 @@ function renderShell(contentHtml: string): HTMLElement {
           <span>Útirány Online</span>
         </a>
         <div class="header-actions">
+          <a class="btn" href="#/hozzaszolasaim">Hozzászólásaim</a>
           ${
             user.isAdmin
               ? `<a class="btn" id="admin-users-nav" href="#/admin/felhasznalok">
@@ -261,12 +275,16 @@ function renderTripsView(trips: TripSummary[]): void {
                 ? `<img src="${escapeHtml(mediaUrl(trip.cover, 'thumb'))}" alt="${escapeHtml(trip.title)}" loading="lazy" />`
                 : `<div class="card-placeholder">${escapeHtml(trip.title.charAt(0).toUpperCase())}</div>`;
               const dayText = `${trip.dayCount} nap`;
+              const isSeen = Boolean(!currentUser?.isAdmin && trip.seen);
               return `
-                <a class="card" href="#/utazas/${encodeURIComponent(trip.id)}">
+                <a class="card ${isSeen ? 'card-seen' : ''}" href="#/utazas/${encodeURIComponent(trip.id)}">
                   <div class="card-media">${coverHtml}</div>
                   <div class="card-body">
                     <h2 class="card-title">${escapeHtml(trip.title)}</h2>
-                    <div class="card-meta">${escapeHtml(dayText)}</div>
+                    <div class="card-meta">
+                      <span>${escapeHtml(dayText)}</span>
+                      ${isSeen ? `<span class="seen-pill">Láttad</span>` : ''}
+                    </div>
                   </div>
                 </a>
               `;
@@ -310,12 +328,16 @@ function renderTripView(trip: TripDetail): void {
                 ? `<img src="${escapeHtml(mediaUrl(day.cover, 'thumb'))}" alt="${escapeHtml(day.title)}" loading="lazy" />`
                 : `<div class="card-placeholder">${escapeHtml(day.title.charAt(0).toUpperCase())}</div>`;
               const metaParts = [day.date, `${day.photoCount} fotó`].filter(Boolean);
+              const isSeen = Boolean(!currentUser?.isAdmin && day.seen);
               return `
-                <a class="card" href="#/utazas/${encodeURIComponent(trip.id)}/nap/${encodeURIComponent(day.id)}">
+                <a class="card ${isSeen ? 'card-seen' : ''}" href="#/utazas/${encodeURIComponent(trip.id)}/nap/${encodeURIComponent(day.id)}">
                   <div class="card-media">${coverHtml}</div>
                   <div class="card-body">
                     <h2 class="card-title">${escapeHtml(day.title)}</h2>
-                    <div class="card-meta">${escapeHtml(metaParts.join(' • '))}</div>
+                    <div class="card-meta">
+                      <span>${escapeHtml(metaParts.join(' • '))}</span>
+                      ${isSeen ? `<span class="seen-pill">Láttad</span>` : ''}
+                    </div>
                   </div>
                 </a>
               `;
@@ -343,7 +365,7 @@ function renderTripView(trip: TripDetail): void {
   });
 }
 
-function renderDayView(day: DayDetail): void {
+function renderDayView(day: DayDetail, highlightCommentId?: number): void {
   const galleryHtml =
     day.photos.length === 0
       ? ''
@@ -422,7 +444,7 @@ function renderDayView(day: DayDetail): void {
 
   const socialRoot = container.querySelector('#day-social-root') as HTMLElement | null;
   if (socialRoot) {
-    void mountDaySocial(socialRoot, day.id);
+    void mountDaySocial(socialRoot, day.id, highlightCommentId);
   }
 }
 
@@ -464,6 +486,10 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
           existingBadge?.remove();
         }
       });
+    } else if (route.name === 'myComments') {
+      const container = renderShell('');
+      isRefreshing = false;
+      await mountMyCommentsView(container, forceRefresh);
     } else if (route.name === 'trips') {
       const trips = await fetchTrips(forceRefresh);
       isRefreshing = false;
@@ -475,7 +501,7 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
     } else {
       const day = await fetchDayDetail(route.tripId, route.dayId, forceRefresh);
       isRefreshing = false;
-      renderDayView(day);
+      renderDayView(day, route.highlightCommentId);
     }
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   } catch (err) {

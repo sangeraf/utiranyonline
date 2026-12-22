@@ -74,6 +74,18 @@ export interface ViewUser {
   lastSeenAt: string;
 }
 
+export interface UserCommentItem {
+  id: number;
+  dayId: string;
+  tripId: string | null;
+  tripTitle: string | null;
+  dayTitle: string | null;
+  body: string;
+  replyTo: CommentReplyPreview | null;
+  createdAt: string;
+  updatedAt: string | null;
+}
+
 export interface DaySocial {
   likes: DayLikesState;
   comments: CommentItem[];
@@ -105,6 +117,7 @@ export interface TripSummary {
   title: string;
   dayCount: number;
   cover: MediaRef | null;
+  seen?: boolean;
 }
 
 export interface DaySummary {
@@ -114,6 +127,7 @@ export interface DaySummary {
   date: string | null;
   photoCount: number;
   cover: MediaRef | null;
+  seen?: boolean;
 }
 
 export interface PhotoItem {

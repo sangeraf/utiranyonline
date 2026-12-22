@@ -46,7 +46,11 @@ function renderAvatar(name: string, picture: string | null, cls = 'social-avatar
   return `<span class="${cls}">${escapeHtml(initial)}</span>`;
 }
 
-export async function mountDaySocial(container: HTMLElement, dayId: string): Promise<void> {
+export async function mountDaySocial(
+  container: HTMLElement,
+  dayId: string,
+  highlightCommentId?: number
+): Promise<void> {
   container.innerHTML = `<div class="social-loading">Interakciók betöltése...</div>`;
 
   let state: DaySocial;
@@ -354,4 +358,13 @@ export async function mountDaySocial(container: HTMLElement, dayId: string): Pro
   };
 
   render();
+
+  if (highlightCommentId) {
+    const targetEl = container.querySelector(`#comment-${highlightCommentId}`) as HTMLElement | null;
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      targetEl.classList.add('comment-highlight');
+      window.setTimeout(() => targetEl.classList.remove('comment-highlight'), 2000);
+    }
+  }
 }

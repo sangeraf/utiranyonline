@@ -680,6 +680,50 @@ export async function getDayViews(
     }));
 }
 
+export async function getUserSeenDayIds(db: D1Database, userId: number): Promise<Set<string>> {
+  const res = await db
+    .prepare('SELECT day_id FROM day_views WHERE user_id = ?')
+    .bind(userId)
+    .all<{ day_id: string }>();
+  return new Set((res.results || []).map((r) => r.day_id));
+}
+
+export async function getUserComments(
+  db: D1Database,
+  userId: number
+): Promise<
+  Array<{
+    id: number;
+    dayId: string;
+    body: string;
+    replyTo: { id: number; userName: string; body: string } | null;
+    createdAt: string;
+    updatedAt: string | null;
+  }>
+> {
+  await ensureReplyColumn(db);
+  const res = await db
+    .prepare(`${COMMENT_SELECT_SQL} WHERE c.user_id = ? ORDER BY c.created_at DESC, c.id DESC`)
+    .bind(userId)
+    .all<CommentJoinRow>();
+
+  return (res.results || []).map((row) => ({
+    id: row.id,
+    dayId: row.day_id,
+    body: row.body,
+    replyTo:
+      row.reply_to_id !== null && row.reply_to_body !== null
+        ? {
+            id: row.reply_to_id,
+            userName: displayName(row.reply_to_user_name || '', row.reply_to_user_email || ''),
+            body: row.reply_to_body,
+          }
+        : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }));
+}
+
 export async function getDaySocial(
   db: D1Database,
   env: Pick<Env, 'ADMIN_EMAILS'>,

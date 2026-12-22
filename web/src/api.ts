@@ -15,6 +15,7 @@ import type {
   MediaRef,
   TripDetail,
   TripSummary,
+  UserCommentItem,
   UserInfo,
 } from './types';
 
@@ -217,6 +218,34 @@ export async function fetchDayDetail(
   return apiFetch<DayDetail>(
     `/api/trips/${encodeURIComponent(tripId)}/days/${encodeURIComponent(dayId)}${refresh ? '?refresh=1' : ''}`
   );
+}
+
+export async function fetchMyComments(refresh = false): Promise<UserCommentItem[]> {
+  if (CONFIG.demoMode) {
+    const items: UserCommentItem[] = [];
+    for (const [dayId, list] of demoComments.entries()) {
+      for (const c of list) {
+        if (c.userId !== 1) continue;
+        const day = DEMO_DAY_DETAILS[dayId];
+        items.push({
+          id: c.id,
+          dayId,
+          tripId: day?.tripId ?? null,
+          tripTitle: day?.tripTitle ?? null,
+          dayTitle: day?.title ?? null,
+          body: c.body,
+          replyTo: c.replyTo,
+          createdAt: c.createdAt,
+          updatedAt: c.updatedAt,
+        });
+      }
+    }
+    return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  const res = await apiFetch<{ comments: UserCommentItem[] }>(
+    `/api/me/comments${refresh ? '?refresh=1' : ''}`
+  );
+  return res.comments;
 }
 
 export async function fetchDaySocial(dayId: string): Promise<DaySocial> {
