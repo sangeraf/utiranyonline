@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseDayText } from '../../shared/parser.ts';
 import { parseAllowedEmails, signJwt, verifyJwt } from '../src/auth.ts';
-import { compareHuNatural, isCoverImage, sortPhotos } from '../src/drive.ts';
+import { compareHuNatural, isCoverImage, isTextPostFile, sortPhotos } from '../src/drive.ts';
 import type { DriveFile } from '../src/types.ts';
 
 test('parseDayText extracts metadata, title, sections, subsections, inline styles, and lists', () => {
@@ -126,9 +126,20 @@ test('sortPhotos orders by EXIF time first, then natural filename', () => {
   );
 });
 
-test('isCoverImage and compareHuNatural behave as expected', () => {
+test('isCoverImage, isTextPostFile, BOM stripping, and bullet lists from Google Docs work', () => {
   assert.equal(isCoverImage({ id: '1', name: 'cover.jpg', mimeType: 'image/jpeg' }), true);
   assert.equal(isCoverImage({ id: '2', name: 'COVER.PNG', mimeType: 'image/png' }), true);
   assert.equal(isCoverImage({ id: '3', name: 'cover.txt', mimeType: 'text/plain' }), false);
+  assert.equal(
+    isTextPostFile({ id: '4', name: 'Nap 1', mimeType: 'application/vnd.google-apps.document' }),
+    true
+  );
+  assert.equal(isTextPostFile({ id: '5', name: 'day.txt', mimeType: 'text/plain' }), true);
+  assert.equal(isTextPostFile({ id: '6', name: 'img.jpg', mimeType: 'image/jpeg' }), false);
   assert.ok(compareHuNatural('2. nap', '10. nap') < 0);
+
+  const fromDoc = parseDayText('\uFEFFdate: 2026.07.14\n\n# Róma\n\n• Első pont\n• Második pont');
+  assert.equal(fromDoc.date, '2026.07.14');
+  assert.equal(fromDoc.title, 'Róma');
+  assert.match(fromDoc.html, /<ul><li>Első pont<\/li><li>Második pont<\/li><\/ul>/);
 });

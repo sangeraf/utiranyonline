@@ -13,7 +13,7 @@ import {
   isCoverImage,
   isFolder,
   isImageFile,
-  isTxtFile,
+  isTextPostFile,
   mediaVersion,
   sortPhotos,
 } from './drive';
@@ -125,11 +125,13 @@ async function getAllowedEmailSet(
       }
 
       const rootFiles = await drive.listChildren(env.DRIVE_ROOT_FOLDER_ID, false);
-      const allowFile = rootFiles.find(
-        (f) => !isFolder(f) && f.name.toLowerCase() === 'allowed_users.txt'
-      );
+      const allowFile = rootFiles.find((f) => {
+        if (isFolder(f) || !isTextPostFile(f)) return false;
+        const name = f.name.toLowerCase();
+        return name === 'allowed_users.txt' || name === 'allowed_users';
+      });
       if (allowFile) {
-        const content = await drive.getFileText(allowFile.id);
+        const content = await drive.getFileText(allowFile);
         for (const email of parseAllowedEmails(content)) {
           set.add(email);
         }
@@ -166,7 +168,7 @@ function resolveDayCover(
 
 async function buildDaySummary(drive: DriveClient, dayFolder: DriveFile): Promise<DaySummary> {
   const files = await drive.listChildren(dayFolder.id, false);
-  const txtFile = files.find((f) => !isFolder(f) && isTxtFile(f));
+  const txtFile = files.find((f) => !isFolder(f) && isTextPostFile(f));
   const photos = sortPhotos(files.filter((f) => !isFolder(f) && isImageFile(f)));
 
   let title = dayFolder.name;
@@ -174,7 +176,7 @@ async function buildDaySummary(drive: DriveClient, dayFolder: DriveFile): Promis
   let coverName: string | null = null;
 
   if (txtFile) {
-    const raw = await drive.getFileText(txtFile.id);
+    const raw = await drive.getFileText(txtFile);
     const parsed = parseDayText(raw);
     if (parsed.title) title = parsed.title;
     date = parsed.date;
@@ -272,7 +274,7 @@ async function buildDayDetail(
 
   const dayFolder = dayFolders[dayIndex];
   const files = await drive.listChildren(dayFolder.id, false);
-  const txtFile = files.find((f) => !isFolder(f) && isTxtFile(f));
+  const txtFile = files.find((f) => !isFolder(f) && isTextPostFile(f));
   const sortedPhotos = sortPhotos(files.filter((f) => !isFolder(f) && isImageFile(f)));
 
   let title = dayFolder.name;
@@ -281,7 +283,7 @@ async function buildDayDetail(
   let html = '';
 
   if (txtFile) {
-    const raw = await drive.getFileText(txtFile.id);
+    const raw = await drive.getFileText(txtFile);
     const parsed = parseDayText(raw);
     if (parsed.title) title = parsed.title;
     date = parsed.date;

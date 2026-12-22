@@ -9,6 +9,7 @@ interface ServiceAccountKey {
 const textEncoder = new TextEncoder();
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
 
 let cachedAccessToken: { token: string; expiresAt: number; clientEmail: string } | null = null;
 
@@ -150,15 +151,18 @@ export class DriveClient {
     );
   }
 
-  async getFileText(fileId: string): Promise<string> {
-    const resp = await fetch(
-      `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
-      { headers: { Authorization: `Bearer ${this.accessToken}` } }
-    );
+  async getFileText(file: Pick<DriveFile, 'id' | 'mimeType'>): Promise<string> {
+    const url =
+      file.mimeType === GOOGLE_DOC_MIME
+        ? `${DRIVE_API}/files/${encodeURIComponent(file.id)}/export?mimeType=text%2Fplain`
+        : `${DRIVE_API}/files/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${this.accessToken}` },
+    });
     if (!resp.ok) {
-      throw new Error(`Failed to download text file ${fileId} (${resp.status})`);
+      throw new Error(`Failed to download text file ${file.id} (${resp.status})`);
     }
-    return resp.text();
+    return (await resp.text()).replace(/^\uFEFF/, '');
   }
 
   async fetchMedia(fileId: string, size: 'thumb' | 'full'): Promise<Response> {
@@ -192,8 +196,16 @@ export function isImageFile(file: DriveFile): boolean {
   return file.mimeType.startsWith('image/');
 }
 
+export function isGoogleDoc(file: DriveFile): boolean {
+  return file.mimeType === GOOGLE_DOC_MIME;
+}
+
 export function isTxtFile(file: DriveFile): boolean {
   return file.mimeType === 'text/plain' || file.name.toLowerCase().endsWith('.txt');
+}
+
+export function isTextPostFile(file: DriveFile): boolean {
+  return isGoogleDoc(file) || isTxtFile(file);
 }
 
 export function isCoverImage(file: DriveFile): boolean {

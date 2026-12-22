@@ -33,11 +33,11 @@ export function formatInline(raw: string): string {
 
 const META_DATE_RE = /^(?:date|dátum|datum)\s*:\s*(.*)$/i;
 const META_COVER_RE = /^(?:cover|borító|borito)\s*:\s*(.*)$/i;
-const UNORDERED_ITEM_RE = /^[-*]\s+(.*)$/;
+const UNORDERED_ITEM_RE = /^(?:[-*•])\s+(.*)$/;
 const ORDERED_ITEM_RE = /^\d+\.\s+(.*)$/;
 
 export function parseDayText(input: string): ParsedDayPost {
-  const normalized = input.replace(/\r\n?/g, '\n');
+  const normalized = input.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
 
   let date: string | null = null;
