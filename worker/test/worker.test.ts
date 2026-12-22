@@ -80,6 +80,17 @@ test('JWT sign and verify respects secret, scope, and expiry', async () => {
 
   // Wrong scope rejected
   assert.equal(await verifyJwt(token, secret, 'media'), null);
+  assert.equal(await verifyJwt(token, secret, 'access_request'), null);
+
+  // access_request token cannot be used as session or media
+  const reqToken = await signJwt(
+    { email: 'new@example.com', name: 'Új', scope: 'access_request' },
+    secret,
+    600
+  );
+  assert.equal((await verifyJwt(reqToken, secret, 'access_request'))?.email, 'new@example.com');
+  assert.equal(await verifyJwt(reqToken, secret, 'session'), null);
+  assert.equal(await verifyJwt(reqToken, secret, 'media'), null);
   // Wrong secret rejected
   assert.equal(await verifyJwt(token, 'wrong-secret', 'session'), null);
   // Expired token rejected

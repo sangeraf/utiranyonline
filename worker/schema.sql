@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL DEFAULT '',
   picture TEXT,
   is_allowed INTEGER NOT NULL DEFAULT 1,
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  access_requested_at TEXT,
   created_at TEXT NOT NULL,
   last_login_at TEXT
 );

@@ -1,7 +1,7 @@
 import type { UserInfo } from './types';
 
 export interface SessionClaims extends UserInfo {
-  scope: 'session' | 'media';
+  scope: 'session' | 'media' | 'access_request';
   iat: number;
   exp: number;
 }
@@ -67,7 +67,7 @@ export async function signJwt(
 export async function verifyJwt(
   token: string,
   secret: string,
-  expectedScope: 'session' | 'media'
+  expectedScope: 'session' | 'media' | 'access_request'
 ): Promise<SessionClaims | null> {
   const parts = token.split('.');
   if (parts.length !== 3) return null;

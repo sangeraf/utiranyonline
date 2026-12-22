@@ -32,6 +32,8 @@ export const DEMO_USER: UserInfo = {
   email: 'demo@utirany.online',
   name: 'Demó Utazó',
   isAdmin: true,
+  isSuperAdmin: true,
+  pendingRequestsCount: 1,
 };
 
 const romeDay1Parsed = parseDayText(`

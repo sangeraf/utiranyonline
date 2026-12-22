@@ -17,6 +17,7 @@ export interface UserInfo {
 export interface AuthUser extends UserInfo {
   id: number;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
 }
 
 export interface ManagedUser {
@@ -26,6 +27,8 @@ export interface ManagedUser {
   picture: string | null;
   isAllowed: boolean;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
+  accessRequestedAt: string | null;
   createdAt: string;
   lastLoginAt: string | null;
 }

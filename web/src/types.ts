@@ -3,6 +3,8 @@ export interface UserInfo {
   name: string;
   picture?: string;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
+  pendingRequestsCount?: number;
 }
 
 export interface ManagedUser {
@@ -12,8 +14,15 @@ export interface ManagedUser {
   picture: string | null;
   isAllowed: boolean;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
+  accessRequestedAt: string | null;
   createdAt: string;
   lastLoginAt: string | null;
+}
+
+export interface AccessRequestInfo {
+  alreadyRequested: boolean;
+  requestToken: string;
 }
 
 export interface LikeUser {

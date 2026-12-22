@@ -46,7 +46,7 @@ const demoComments = new Map<string, CommentItem[]>([
     ],
   ],
 ]);
-let demoUserSeq = 3;
+let demoUserSeq = 4;
 let demoUsers: ManagedUser[] = [
   {
     id: 1,
@@ -55,6 +55,8 @@ let demoUsers: ManagedUser[] = [
     picture: null,
     isAllowed: true,
     isAdmin: true,
+    isSuperAdmin: true,
+    accessRequestedAt: null,
     createdAt: '2026-07-01T10:00:00.000Z',
     lastLoginAt: new Date().toISOString(),
   },
@@ -65,17 +67,33 @@ let demoUsers: ManagedUser[] = [
     picture: null,
     isAllowed: true,
     isAdmin: false,
+    isSuperAdmin: false,
+    accessRequestedAt: null,
     createdAt: '2026-07-02T12:00:00.000Z',
     lastLoginAt: '2026-07-12T19:10:00.000Z',
+  },
+  {
+    id: 3,
+    email: 'peter@example.com',
+    name: 'Péter',
+    picture: null,
+    isAllowed: false,
+    isAdmin: false,
+    isSuperAdmin: false,
+    accessRequestedAt: '2026-07-13T08:30:00.000Z',
+    createdAt: '2026-07-13T08:30:00.000Z',
+    lastLoginAt: null,
   },
 ];
 
 export class ApiError extends Error {
   readonly status: number;
+  readonly data: Record<string, unknown>;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, data: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -115,11 +133,19 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers,
   });
 
-  const data = (await resp.json().catch(() => ({}))) as { error?: string } & T;
+  const data = (await resp.json().catch(() => ({}))) as { error?: string } & Record<string, unknown>;
   if (!resp.ok) {
-    throw new ApiError(data.error || `Szerverhiba (${resp.status})`, resp.status);
+    throw new ApiError(data.error || `Szerverhiba (${resp.status})`, resp.status, data);
   }
-  return data;
+  return data as T;
+}
+
+export async function submitAccessRequest(requestToken: string): Promise<void> {
+  if (CONFIG.demoMode) return;
+  await apiFetch<{ ok: boolean }>('/api/auth/request-access', {
+    method: 'POST',
+    body: JSON.stringify({ requestToken }),
+  });
 }
 
 export async function loginWithGoogleCredential(
@@ -328,6 +354,7 @@ export async function addAdminUser(email: string): Promise<ManagedUser> {
     const existing = demoUsers.find((u) => u.email === clean);
     if (existing) {
       existing.isAllowed = true;
+      existing.accessRequestedAt = null;
       return { ...existing };
     }
     const created: ManagedUser = {
@@ -337,6 +364,8 @@ export async function addAdminUser(email: string): Promise<ManagedUser> {
       picture: null,
       isAllowed: true,
       isAdmin: false,
+      isSuperAdmin: false,
+      accessRequestedAt: null,
       createdAt: new Date().toISOString(),
       lastLoginAt: null,
     };
@@ -350,19 +379,28 @@ export async function addAdminUser(email: string): Promise<ManagedUser> {
   return res.user;
 }
 
-export async function setAdminUserAllowed(
+export async function updateAdminUser(
   userId: number,
-  isAllowed: boolean
+  patch: { isAllowed?: boolean; isAdmin?: boolean; dismissRequest?: boolean }
 ): Promise<ManagedUser> {
   if (CONFIG.demoMode) {
     const target = demoUsers.find((u) => u.id === userId);
     if (!target) throw new ApiError('Nem található.', 404);
-    target.isAllowed = isAllowed;
+    if (typeof patch.isAllowed === 'boolean') {
+      target.isAllowed = patch.isAllowed;
+      if (patch.isAllowed) target.accessRequestedAt = null;
+    }
+    if (typeof patch.isAdmin === 'boolean') {
+      target.isAdmin = patch.isAdmin;
+    }
+    if (patch.dismissRequest) {
+      target.accessRequestedAt = null;
+    }
     return { ...target };
   }
   const res = await apiFetch<{ user: ManagedUser }>(`/api/admin/users/${userId}`, {
     method: 'PATCH',
-    body: JSON.stringify({ isAllowed }),
+    body: JSON.stringify(patch),
   });
   return res.user;
 }

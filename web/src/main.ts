@@ -10,12 +10,13 @@ import {
   getSessionToken,
   loginWithGoogleCredential,
   mediaUrl,
+  submitAccessRequest,
 } from './api';
 import { Lightbox } from './components/lightbox';
 import { mountAdminUsersView } from './components/adminUsersView';
 import { mountDaySocial } from './components/socialSection';
 import { CONFIG } from './config';
-import type { DayDetail, TripDetail, TripSummary, UserInfo } from './types';
+import type { AccessRequestInfo, DayDetail, TripDetail, TripSummary, UserInfo } from './types';
 
 const app = document.getElementById('app') as HTMLDivElement;
 const lightbox = new Lightbox();
@@ -77,7 +78,14 @@ function renderShell(contentHtml: string): HTMLElement {
         <div class="header-actions">
           ${
             user.isAdmin
-              ? `<a class="btn" href="#/admin/felhasznalok">Felhasználók</a>`
+              ? `<a class="btn" id="admin-users-nav" href="#/admin/felhasznalok">
+                  <span>Felhasználók</span>
+                  ${
+                    (user.pendingRequestsCount || 0) > 0
+                      ? `<span class="nav-badge" id="pending-requests-badge">${user.pendingRequestsCount}</span>`
+                      : ''
+                  }
+                </a>`
               : ''
           }
           <button type="button" class="btn" id="refresh-btn" ${isRefreshing ? 'disabled' : ''}>
@@ -128,7 +136,21 @@ function renderError(message: string): void {
   `);
 }
 
-function renderLogin(errorMessage?: string): void {
+function renderLogin(
+  errorMessage?: string,
+  accessRequest?: AccessRequestInfo,
+  requestSuccess?: string
+): void {
+  const requestBoxHtml = requestSuccess
+    ? `<div class="success-banner">${escapeHtml(requestSuccess)}</div>`
+    : accessRequest
+      ? accessRequest.alreadyRequested
+        ? `<div class="success-banner">A hozzáférési kérelmedet már elküldted. Az admin jóváhagyása után be tudsz lépni.</div>`
+        : `<div class="request-access-box">
+            <button type="button" class="btn btn-primary" id="request-access-btn">Hozzáférés kérése</button>
+          </div>`
+      : '';
+
   app.innerHTML = `
     <div class="login-shell">
       <div class="login-card">
@@ -137,9 +159,28 @@ function renderLogin(errorMessage?: string): void {
         <p>Az utazási napló megtekintéséhez jelentkezz be az engedélyezett Google-fiókoddal.</p>
         <div class="google-btn-slot" id="google-signin-slot"></div>
         ${errorMessage ? `<div class="error-banner">${escapeHtml(errorMessage)}</div>` : ''}
+        ${requestBoxHtml}
       </div>
     </div>
   `;
+
+  if (accessRequest && !accessRequest.alreadyRequested && !requestSuccess) {
+    const reqBtn = document.getElementById('request-access-btn') as HTMLButtonElement | null;
+    reqBtn?.addEventListener('click', async () => {
+      reqBtn.disabled = true;
+      try {
+        await submitAccessRequest(accessRequest.requestToken);
+        renderLogin(
+          undefined,
+          undefined,
+          'Hozzáférési kérelmed elküldve! Az admin jóváhagyása után be tudsz majd lépni.'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Nem sikerült elküldeni a kérelmet.';
+        renderLogin(msg);
+      }
+    });
+  }
 
   const slot = document.getElementById('google-signin-slot') as HTMLElement;
 
@@ -177,6 +218,18 @@ function renderLogin(errorMessage?: string): void {
           void renderCurrentRoute(false);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Sikertelen bejelentkezés.';
+          if (
+            err instanceof ApiError &&
+            err.status === 403 &&
+            err.data.canRequestAccess === true &&
+            typeof err.data.requestToken === 'string'
+          ) {
+            renderLogin(msg, {
+              alreadyRequested: Boolean(err.data.alreadyRequested),
+              requestToken: err.data.requestToken,
+            });
+            return;
+          }
           renderLogin(msg);
         }
       },
@@ -392,7 +445,25 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
       }
       const container = renderShell('');
       isRefreshing = false;
-      await mountAdminUsersView(container);
+      await mountAdminUsersView(container, currentUser, (count) => {
+        if (currentUser) currentUser.pendingRequestsCount = count;
+        const nav = document.getElementById('admin-users-nav');
+        if (!nav) return;
+        const existingBadge = document.getElementById('pending-requests-badge');
+        if (count > 0) {
+          if (existingBadge) {
+            existingBadge.textContent = String(count);
+          } else {
+            const badge = document.createElement('span');
+            badge.className = 'nav-badge';
+            badge.id = 'pending-requests-badge';
+            badge.textContent = String(count);
+            nav.appendChild(badge);
+          }
+        } else {
+          existingBadge?.remove();
+        }
+      });
     } else if (route.name === 'trips') {
       const trips = await fetchTrips(forceRefresh);
       isRefreshing = false;

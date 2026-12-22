@@ -16,6 +16,8 @@ interface UserRow {
   name: string;
   picture: string | null;
   is_allowed: number;
+  is_admin: number;
+  access_requested_at: string | null;
   created_at: string;
   last_login_at: string | null;
 }
@@ -43,7 +45,31 @@ interface CommentJoinRow {
   updated_at: string | null;
 }
 
+interface ViewJoinRow {
+  id: number;
+  name: string;
+  email: string;
+  picture: string | null;
+  is_admin: number;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+let userColumnsReady = false;
 let replyColumnReady = false;
+
+async function ensureUserColumns(db: D1Database): Promise<void> {
+  if (userColumnsReady) return;
+  const info = await db.prepare('PRAGMA table_info(users)').all<{ name: string }>();
+  const cols = new Set((info.results || []).map((c) => c.name));
+  if (!cols.has('is_admin')) {
+    await db.prepare('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0').run();
+  }
+  if (!cols.has('access_requested_at')) {
+    await db.prepare('ALTER TABLE users ADD COLUMN access_requested_at TEXT').run();
+  }
+  userColumnsReady = true;
+}
 
 async function ensureReplyColumn(db: D1Database): Promise<void> {
   if (replyColumnReady) return;
@@ -57,15 +83,6 @@ async function ensureReplyColumn(db: D1Database): Promise<void> {
       .run();
   }
   replyColumnReady = true;
-}
-
-interface ViewJoinRow {
-  id: number;
-  name: string;
-  email: string;
-  picture: string | null;
-  first_seen_at: string;
-  last_seen_at: string;
 }
 
 export const MAX_COMMENT_LENGTH = 2000;
@@ -103,16 +120,19 @@ function displayName(name: string, email: string): string {
   return name.trim() || email;
 }
 
-function toManagedUser(row: UserRow, admins: Set<string>): ManagedUser {
+function toManagedUser(row: UserRow, superAdmins: Set<string>): ManagedUser {
   const email = row.email.toLowerCase();
-  const isAdmin = admins.has(email);
+  const isSuperAdmin = superAdmins.has(email);
+  const isAdmin = isSuperAdmin || row.is_admin === 1;
   return {
     id: row.id,
     email,
     name: row.name,
     picture: row.picture,
-    isAllowed: isAdmin ? true : row.is_allowed === 1,
+    isAllowed: isSuperAdmin ? true : row.is_allowed === 1,
     isAdmin,
+    isSuperAdmin,
+    accessRequestedAt: row.access_requested_at ?? null,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at,
   };
@@ -123,8 +143,9 @@ export async function ensureUserOnLogin(
   env: Pick<Env, 'ADMIN_EMAILS'>,
   googleUser: UserInfo
 ): Promise<AuthUser | null> {
+  await ensureUserColumns(db);
   const email = googleUser.email.trim().toLowerCase();
-  const admin = isAdminEmail(email, env);
+  const superAdmin = isAdminEmail(email, env);
   const now = new Date().toISOString();
 
   const existing = await db
@@ -133,13 +154,13 @@ export async function ensureUserOnLogin(
     .first<UserRow>();
 
   if (!existing) {
-    if (!admin) {
+    if (!superAdmin) {
       return null;
     }
     const inserted = await db
       .prepare(
-        `INSERT INTO users (email, name, picture, is_allowed, created_at, last_login_at)
-         VALUES (?, ?, ?, 1, ?, ?)
+        `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, created_at, last_login_at)
+         VALUES (?, ?, ?, 1, 1, NULL, ?, ?)
          RETURNING *`
       )
       .bind(email, googleUser.name, googleUser.picture ?? null, now, now)
@@ -153,23 +174,25 @@ export async function ensureUserOnLogin(
       name: displayName(inserted.name, inserted.email),
       picture: inserted.picture ?? undefined,
       isAdmin: true,
+      isSuperAdmin: true,
     };
   }
 
-  if (!admin && existing.is_allowed !== 1) {
+  if (!superAdmin && existing.is_allowed !== 1) {
     return null;
   }
 
   await db
     .prepare(
       `UPDATE users
-       SET name = ?, picture = ?, is_allowed = ?, last_login_at = ?
+       SET name = ?, picture = ?, is_allowed = ?, is_admin = ?, access_requested_at = NULL, last_login_at = ?
        WHERE id = ?`
     )
     .bind(
       googleUser.name,
       googleUser.picture ?? null,
-      admin ? 1 : existing.is_allowed,
+      superAdmin ? 1 : existing.is_allowed,
+      superAdmin ? 1 : existing.is_admin,
       now,
       existing.id
     )
@@ -180,8 +203,59 @@ export async function ensureUserOnLogin(
     email,
     name: displayName(googleUser.name, email),
     picture: googleUser.picture,
-    isAdmin: admin,
+    isAdmin: superAdmin || existing.is_admin === 1,
+    isSuperAdmin: superAdmin,
   };
+}
+
+export async function hasPendingAccessRequest(db: D1Database, rawEmail: string): Promise<boolean> {
+  await ensureUserColumns(db);
+  const email = rawEmail.trim().toLowerCase();
+  const row = await db
+    .prepare(
+      'SELECT 1 AS found FROM users WHERE email = ? AND is_allowed = 0 AND access_requested_at IS NOT NULL'
+    )
+    .bind(email)
+    .first<{ found: number }>();
+  return Boolean(row);
+}
+
+export async function createAccessRequest(db: D1Database, googleUser: UserInfo): Promise<void> {
+  await ensureUserColumns(db);
+  const email = googleUser.email.trim().toLowerCase();
+  const now = new Date().toISOString();
+
+  const existing = await db
+    .prepare('SELECT id, is_allowed FROM users WHERE email = ?')
+    .bind(email)
+    .first<{ id: number; is_allowed: number }>();
+
+  if (existing) {
+    if (existing.is_allowed === 1) return;
+    await db
+      .prepare('UPDATE users SET name = ?, picture = ?, access_requested_at = ? WHERE id = ?')
+      .bind(googleUser.name, googleUser.picture ?? null, now, existing.id)
+      .run();
+    return;
+  }
+
+  await db
+    .prepare(
+      `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, created_at, last_login_at)
+       VALUES (?, ?, ?, 0, 0, ?, ?, NULL)`
+    )
+    .bind(email, googleUser.name, googleUser.picture ?? null, now, now)
+    .run();
+}
+
+export async function countPendingRequests(db: D1Database): Promise<number> {
+  await ensureUserColumns(db);
+  const row = await db
+    .prepare(
+      'SELECT COUNT(*) AS cnt FROM users WHERE is_allowed = 0 AND access_requested_at IS NOT NULL'
+    )
+    .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
 }
 
 export async function getAuthorizedUser(
@@ -189,19 +263,20 @@ export async function getAuthorizedUser(
   env: Pick<Env, 'ADMIN_EMAILS'>,
   claims: UserInfo
 ): Promise<AuthUser | null> {
+  await ensureUserColumns(db);
   const email = claims.email.trim().toLowerCase();
-  const admin = isAdminEmail(email, env);
+  const superAdmin = isAdminEmail(email, env);
   const row = await db
     .prepare('SELECT * FROM users WHERE email = ?')
     .bind(email)
     .first<UserRow>();
 
   if (!row) {
-    if (!admin) return null;
+    if (!superAdmin) return null;
     return ensureUserOnLogin(db, env, claims);
   }
 
-  if (!admin && row.is_allowed !== 1) {
+  if (!superAdmin && row.is_allowed !== 1) {
     return null;
   }
 
@@ -210,7 +285,8 @@ export async function getAuthorizedUser(
     email: row.email,
     name: displayName(row.name || claims.name, row.email),
     picture: row.picture ?? claims.picture,
-    isAdmin: admin,
+    isAdmin: superAdmin || row.is_admin === 1,
+    isSuperAdmin: superAdmin,
   };
 }
 
@@ -218,11 +294,12 @@ export async function listManagedUsers(
   db: D1Database,
   env: Pick<Env, 'ADMIN_EMAILS'>
 ): Promise<ManagedUser[]> {
-  const admins = getAdminEmailSet(env);
+  await ensureUserColumns(db);
+  const superAdmins = getAdminEmailSet(env);
   const res = await db
     .prepare('SELECT * FROM users ORDER BY created_at DESC, id DESC')
     .all<UserRow>();
-  return (res.results || []).map((row) => toManagedUser(row, admins));
+  return (res.results || []).map((row) => toManagedUser(row, superAdmins));
 }
 
 export async function addManagedUser(
@@ -230,11 +307,12 @@ export async function addManagedUser(
   env: Pick<Env, 'ADMIN_EMAILS'>,
   rawEmail: string
 ): Promise<ManagedUser> {
+  await ensureUserColumns(db);
   const email = normalizeEmail(rawEmail);
   if (!email) {
     throw new Error('Érvénytelen e-mail cím.');
   }
-  const admins = getAdminEmailSet(env);
+  const superAdmins = getAdminEmailSet(env);
   const now = new Date().toISOString();
 
   const existing = await db
@@ -244,16 +322,16 @@ export async function addManagedUser(
 
   if (existing) {
     const updated = await db
-      .prepare('UPDATE users SET is_allowed = 1 WHERE id = ? RETURNING *')
+      .prepare('UPDATE users SET is_allowed = 1, access_requested_at = NULL WHERE id = ? RETURNING *')
       .bind(existing.id)
       .first<UserRow>();
-    return toManagedUser(updated || existing, admins);
+    return toManagedUser(updated || existing, superAdmins);
   }
 
   const inserted = await db
     .prepare(
-      `INSERT INTO users (email, name, picture, is_allowed, created_at, last_login_at)
-       VALUES (?, '', NULL, 1, ?, NULL)
+      `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, created_at, last_login_at)
+       VALUES (?, '', NULL, 1, 0, NULL, ?, NULL)
        RETURNING *`
     )
     .bind(email, now)
@@ -262,47 +340,81 @@ export async function addManagedUser(
   if (!inserted) {
     throw new Error('Nem sikerült hozzáadni a felhasználót.');
   }
-  return toManagedUser(inserted, admins);
+  return toManagedUser(inserted, superAdmins);
 }
 
-export async function setManagedUserAllowed(
+export async function updateManagedUser(
   db: D1Database,
   env: Pick<Env, 'ADMIN_EMAILS'>,
+  actor: AuthUser,
   userId: number,
-  isAllowed: boolean
+  patch: { isAllowed?: boolean; isAdmin?: boolean; dismissRequest?: boolean }
 ): Promise<ManagedUser | null> {
+  await ensureUserColumns(db);
   const existing = await db
     .prepare('SELECT * FROM users WHERE id = ?')
     .bind(userId)
     .first<UserRow>();
   if (!existing) return null;
 
-  const admins = getAdminEmailSet(env);
-  if (admins.has(existing.email.toLowerCase()) && !isAllowed) {
-    throw new Error('Admin felhasználó nem tiltható le.');
+  const superAdmins = getAdminEmailSet(env);
+  const targetIsSuperAdmin = superAdmins.has(existing.email.toLowerCase());
+  const targetIsAdmin = targetIsSuperAdmin || existing.is_admin === 1;
+
+  if (typeof patch.isAdmin === 'boolean') {
+    if (!actor.isSuperAdmin) {
+      throw new Error('Csak a főadminisztrátor módosíthatja az admin jogosultságot.');
+    }
+    if (targetIsSuperAdmin && !patch.isAdmin) {
+      throw new Error('Főadminisztrátor admin jogosultsága nem vonható vissza.');
+    }
   }
 
+  if (typeof patch.isAllowed === 'boolean') {
+    if (targetIsSuperAdmin && !patch.isAllowed) {
+      throw new Error('Főadminisztrátor nem tiltható le.');
+    }
+    if (targetIsAdmin && !actor.isSuperAdmin && !patch.isAllowed) {
+      throw new Error('Csak a főadminisztrátor tilthat le adminisztrátort.');
+    }
+  }
+
+  const nextAllowed =
+    typeof patch.isAllowed === 'boolean' ? (patch.isAllowed ? 1 : 0) : existing.is_allowed;
+  const nextAdmin =
+    typeof patch.isAdmin === 'boolean' ? (patch.isAdmin ? 1 : 0) : existing.is_admin;
+  const nextRequestedAt =
+    patch.dismissRequest || patch.isAllowed === true ? null : existing.access_requested_at;
+
   const updated = await db
-    .prepare('UPDATE users SET is_allowed = ? WHERE id = ? RETURNING *')
-    .bind(isAllowed ? 1 : 0, userId)
+    .prepare(
+      'UPDATE users SET is_allowed = ?, is_admin = ?, access_requested_at = ? WHERE id = ? RETURNING *'
+    )
+    .bind(nextAllowed, nextAdmin, nextRequestedAt, userId)
     .first<UserRow>();
 
-  return toManagedUser(updated || existing, admins);
+  return toManagedUser(updated || existing, superAdmins);
 }
 
 export async function deleteManagedUser(
   db: D1Database,
   env: Pick<Env, 'ADMIN_EMAILS'>,
+  actor: AuthUser,
   userId: number
 ): Promise<boolean> {
+  await ensureUserColumns(db);
   const existing = await db
     .prepare('SELECT * FROM users WHERE id = ?')
     .bind(userId)
     .first<UserRow>();
   if (!existing) return false;
 
-  if (isAdminEmail(existing.email, env)) {
-    throw new Error('Admin felhasználó nem törölhető.');
+  const targetIsSuperAdmin = isAdminEmail(existing.email, env);
+  if (targetIsSuperAdmin) {
+    throw new Error('Főadminisztrátor nem törölhető.');
+  }
+  if (existing.is_admin === 1 && !actor.isSuperAdmin) {
+    throw new Error('Csak a főadminisztrátor törölhet adminisztrátort.');
   }
 
   await db.prepare('DELETE FROM users WHERE id = ?').bind(userId).run();
@@ -543,10 +655,11 @@ export async function getDayViews(
   env: Pick<Env, 'ADMIN_EMAILS'>,
   dayId: string
 ): Promise<ViewUser[]> {
-  const admins = getAdminEmailSet(env);
+  await ensureUserColumns(db);
+  const superAdmins = getAdminEmailSet(env);
   const res = await db
     .prepare(
-      `SELECT u.id, u.name, u.email, u.picture, v.first_seen_at, v.last_seen_at
+      `SELECT u.id, u.name, u.email, u.picture, u.is_admin, v.first_seen_at, v.last_seen_at
        FROM day_views v
        JOIN users u ON u.id = v.user_id
        WHERE v.day_id = ?
@@ -556,7 +669,7 @@ export async function getDayViews(
     .all<ViewJoinRow>();
 
   return (res.results || [])
-    .filter((r) => !admins.has(r.email.toLowerCase()))
+    .filter((r) => !superAdmins.has(r.email.toLowerCase()) && r.is_admin !== 1)
     .map((r) => ({
       id: r.id,
       name: displayName(r.name, r.email),

@@ -2,16 +2,19 @@ import { parseDayText } from '../../shared/parser';
 import { signJwt, verifyGoogleIdToken, verifyJwt, type SessionClaims } from './auth';
 import {
   addManagedUser,
+  countPendingRequests,
+  createAccessRequest,
   createDayComment,
   deleteDayComment,
   deleteManagedUser,
   ensureUserOnLogin,
   getAuthorizedUser,
   getDaySocial,
+  hasPendingAccessRequest,
   listManagedUsers,
-  setManagedUserAllowed,
   toggleDayLike,
   updateDayComment,
+  updateManagedUser,
 } from './db';
 import {
   compareHuNatural,
@@ -322,8 +325,17 @@ export default {
         const authUser = await ensureUserOnLogin(db, env, googleUser);
 
         if (!authUser) {
+          const [alreadyRequested, requestToken] = await Promise.all([
+            hasPendingAccessRequest(db, googleUser.email),
+            signJwt({ ...googleUser, scope: 'access_request' }, env.SESSION_SECRET, 600),
+          ]);
           return jsonResponse(
-            { error: 'Ez a Google-fiók nincs jogosultsággal ellátva az oldal megtekintéséhez.' },
+            {
+              error: 'Ez a Google-fiók nincs jogosultsággal ellátva az oldal megtekintéséhez.',
+              canRequestAccess: true,
+              alreadyRequested,
+              requestToken,
+            },
             request,
             env,
             403
@@ -335,9 +347,10 @@ export default {
           name: authUser.name,
           picture: authUser.picture,
         };
-        const [token, mediaToken] = await Promise.all([
+        const [token, mediaToken, pendingRequestsCount] = await Promise.all([
           signJwt({ ...tokenPayload, scope: 'session' }, env.SESSION_SECRET, SESSION_TTL_SECONDS),
           signJwt({ ...tokenPayload, scope: 'media' }, env.SESSION_SECRET, MEDIA_TOKEN_TTL_SECONDS),
+          authUser.isAdmin ? countPendingRequests(db) : Promise.resolve(0),
         ]);
 
         return jsonResponse(
@@ -349,11 +362,37 @@ export default {
               name: authUser.name,
               picture: authUser.picture,
               isAdmin: authUser.isAdmin,
+              isSuperAdmin: authUser.isSuperAdmin,
+              pendingRequestsCount,
             },
           },
           request,
           env
         );
+      }
+
+      // Access request submission (signed with short-lived access_request token from Google login)
+      if (path === '/api/auth/request-access' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { requestToken?: string };
+        if (!body.requestToken) {
+          return jsonResponse({ error: 'Hiányzó kérelmező token.' }, request, env, 400);
+        }
+        const claims = await verifyJwt(body.requestToken, env.SESSION_SECRET, 'access_request');
+        if (!claims) {
+          return jsonResponse(
+            { error: 'A hozzáférési kérelem lejárt, kérlek próbálj meg újra bejelentkezni.' },
+            request,
+            env,
+            401
+          );
+        }
+        const db = requireDb(env);
+        await createAccessRequest(db, {
+          email: claims.email,
+          name: claims.name,
+          picture: claims.picture,
+        });
+        return jsonResponse({ ok: true }, request, env);
       }
 
       // Authenticated media proxy (supports ?t=<mediaToken> for <img> tags or Bearer session token)
@@ -435,16 +474,19 @@ export default {
 
       // Session info + refreshed media token
       if (path === '/api/auth/me' && request.method === 'GET') {
-        const mediaToken = await signJwt(
-          {
-            email: authUser.email,
-            name: authUser.name,
-            picture: authUser.picture,
-            scope: 'media',
-          },
-          env.SESSION_SECRET,
-          MEDIA_TOKEN_TTL_SECONDS
-        );
+        const [mediaToken, pendingRequestsCount] = await Promise.all([
+          signJwt(
+            {
+              email: authUser.email,
+              name: authUser.name,
+              picture: authUser.picture,
+              scope: 'media',
+            },
+            env.SESSION_SECRET,
+            MEDIA_TOKEN_TTL_SECONDS
+          ),
+          authUser.isAdmin ? countPendingRequests(db) : Promise.resolve(0),
+        ]);
         return jsonResponse(
           {
             user: {
@@ -452,6 +494,8 @@ export default {
               name: authUser.name,
               picture: authUser.picture,
               isAdmin: authUser.isAdmin,
+              isSuperAdmin: authUser.isSuperAdmin,
+              pendingRequestsCount,
             },
             mediaToken,
           },
@@ -576,40 +620,42 @@ export default {
           const targetId = Number(adminUserMatch[1]);
 
           if (request.method === 'PATCH') {
-            const body = (await request.json().catch(() => ({}))) as { isAllowed?: boolean };
-            if (typeof body.isAllowed !== 'boolean') {
-              return jsonResponse({ error: 'Hiányzó isAllowed érték.' }, request, env, 400);
+            const body = (await request.json().catch(() => ({}))) as {
+              isAllowed?: boolean;
+              isAdmin?: boolean;
+              dismissRequest?: boolean;
+            };
+            if (
+              typeof body.isAllowed !== 'boolean' &&
+              typeof body.isAdmin !== 'boolean' &&
+              body.dismissRequest !== true
+            ) {
+              return jsonResponse({ error: 'Hiányzó módosítandó mező.' }, request, env, 400);
             }
             try {
-              const user = await setManagedUserAllowed(db, env, targetId, body.isAllowed);
+              const user = await updateManagedUser(db, env, authUser, targetId, body);
               if (!user) {
                 return jsonResponse({ error: 'A felhasználó nem található.' }, request, env, 404);
               }
               return jsonResponse({ user }, request, env);
             } catch (err) {
-              return jsonResponse(
-                { error: err instanceof Error ? err.message : 'Sikertelen módosítás.' },
-                request,
-                env,
-                400
-              );
+              const msg = err instanceof Error ? err.message : 'Sikertelen módosítás.';
+              const status = msg.includes('főadminisztrátor') ? 403 : 400;
+              return jsonResponse({ error: msg }, request, env, status);
             }
           }
 
           if (request.method === 'DELETE') {
             try {
-              const deleted = await deleteManagedUser(db, env, targetId);
+              const deleted = await deleteManagedUser(db, env, authUser, targetId);
               if (!deleted) {
                 return jsonResponse({ error: 'A felhasználó nem található.' }, request, env, 404);
               }
               return jsonResponse({ ok: true }, request, env);
             } catch (err) {
-              return jsonResponse(
-                { error: err instanceof Error ? err.message : 'Sikertelen törlés.' },
-                request,
-                env,
-                400
-              );
+              const msg = err instanceof Error ? err.message : 'Sikertelen törlés.';
+              const status = msg.includes('főadminisztrátor') ? 403 : 400;
+              return jsonResponse({ error: msg }, request, env, status);
             }
           }
         }

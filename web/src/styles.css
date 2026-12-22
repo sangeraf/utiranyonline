@@ -1046,9 +1046,19 @@ button {
   border-radius: 999px;
 }
 
+.badge-superadmin {
+  background: #f3e8d8;
+  color: #8a4b1f;
+}
+
 .badge-admin {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.badge-request {
+  background: #fff3cd;
+  color: #8a5a00;
 }
 
 .badge-active {
@@ -1059,6 +1069,58 @@ button {
 .badge-blocked {
   background: #fdeeee;
   color: var(--danger);
+}
+
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--warm);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.requests-panel {
+  margin-bottom: 1.75rem;
+  padding: 1.15rem 1.25rem;
+  border-radius: 14px;
+  background: #fdf8ee;
+  border: 1px solid #ead8b5;
+}
+
+.requests-panel-head h2 {
+  margin: 0 0 0.85rem;
+  font-family: var(--font-serif);
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: #6b4410;
+}
+
+.request-row {
+  border-color: #ead8b5;
+}
+
+.request-access-box {
+  margin-top: 1rem;
+  display: flex;
+  justify-content: center;
+}
+
+.success-banner {
+  margin-top: 1.1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  background: #e8f5ec;
+  border: 1px solid #b9dfc4;
+  color: #1e6036;
+  font-size: 0.88rem;
+  text-align: left;
 }
 
 .btn-danger-outline {
