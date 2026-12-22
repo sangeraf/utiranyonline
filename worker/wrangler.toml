@@ -4,10 +4,10 @@ compatibility_date = "2025-04-01"
 
 # Non-secret configuration (fill in your own values before deploying):
 [vars]
-DRIVE_ROOT_FOLDER_ID = ""
-GOOGLE_CLIENT_ID = ""
+DRIVE_ROOT_FOLDER_ID = "15-708ozT45xAoa5y4eCjsH4wJqIxbYhs"
+GOOGLE_CLIENT_ID = "946212060279-ehvih9fsqi6s401l3mb7b4off4m0gfp9.apps.googleusercontent.com"
 ALLOWED_ORIGIN = "https://sangeraf.github.io"
-ADMIN_EMAILS = ""
+ADMIN_EMAILS = "santagergelypeter@gmail.com"
 
 # Secrets (set via `npx wrangler secret put <NAME>`):
 # - GOOGLE_SERVICE_ACCOUNT_JSON : full JSON content of your Google Service Account key file
