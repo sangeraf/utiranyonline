@@ -30,7 +30,11 @@ export const DEMO_IMAGES: Record<string, string> = {
 
 export const DEMO_USER: UserInfo = {
   email: 'demo@utirany.online',
+  username: 'demo',
   name: 'Demó Utazó',
+  hasPassword: true,
+  hasGoogle: true,
+  googleEmail: 'demo@utirany.online',
   isAdmin: true,
   isSuperAdmin: true,
   notifyNewPosts: true,

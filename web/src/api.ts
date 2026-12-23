@@ -154,7 +154,7 @@ export async function submitAccessRequest(requestToken: string): Promise<void> {
 export async function loginWithGoogleCredential(credential: string): Promise<UserInfo> {
   if (CONFIG.demoMode) {
     setTokens('demo-token', 'demo-media-token');
-    return DEMO_USER;
+    return { ...DEMO_USER };
   }
   const res = await apiFetch<{
     token: string;
@@ -168,14 +168,146 @@ export async function loginWithGoogleCredential(credential: string): Promise<Use
   return res.user;
 }
 
-export async function deleteMyAccount(credential: string): Promise<void> {
+export async function loginWithPassword(
+  identifier: string,
+  password: string
+): Promise<UserInfo> {
+  if (CONFIG.demoMode) {
+    setTokens('demo-token', 'demo-media-token');
+    return { ...DEMO_USER };
+  }
+  const res = await apiFetch<{
+    token: string;
+    mediaToken: string;
+    user: UserInfo;
+  }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ identifier, password }),
+  });
+  setTokens(res.token, res.mediaToken);
+  return res.user;
+}
+
+export async function registerAccount(input: {
+  email: string;
+  username: string;
+  name: string;
+  password: string;
+  picture?: string | null;
+}): Promise<{ pending: boolean; user?: UserInfo }> {
+  if (CONFIG.demoMode) {
+    return { pending: true };
+  }
+  const res = await apiFetch<{
+    ok?: boolean;
+    pending?: boolean;
+    approved?: boolean;
+    token?: string;
+    mediaToken?: string;
+    user?: UserInfo;
+  }>('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  if (res.approved && res.token && res.mediaToken && res.user) {
+    setTokens(res.token, res.mediaToken);
+    return { pending: false, user: res.user };
+  }
+  return { pending: true };
+}
+
+export async function requestPasswordReset(identifier: string): Promise<void> {
+  if (CONFIG.demoMode) return;
+  await apiFetch<{ ok: boolean }>('/api/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ identifier }),
+  });
+}
+
+export async function resetPassword(token: string, newPassword: string): Promise<void> {
+  if (CONFIG.demoMode) return;
+  await apiFetch<{ ok: boolean }>('/api/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify({ token, newPassword }),
+  });
+}
+
+export async function updateMyProfile(patch: {
+  name?: string;
+  email?: string;
+  username?: string | null;
+  picture?: string | null;
+}): Promise<UserInfo> {
+  if (CONFIG.demoMode) {
+    if (patch.name !== undefined) DEMO_USER.name = patch.name;
+    if (patch.email !== undefined) DEMO_USER.email = patch.email;
+    if (patch.username !== undefined) DEMO_USER.username = patch.username;
+    if (patch.picture !== undefined) DEMO_USER.picture = patch.picture || undefined;
+    return { ...DEMO_USER };
+  }
+  const res = await apiFetch<{
+    token: string;
+    mediaToken: string;
+    user: UserInfo;
+  }>('/api/me/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+  setTokens(res.token, res.mediaToken);
+  return res.user;
+}
+
+export async function updateMyPassword(
+  newPassword: string,
+  currentPassword?: string
+): Promise<UserInfo> {
+  if (CONFIG.demoMode) {
+    DEMO_USER.hasPassword = true;
+    return { ...DEMO_USER };
+  }
+  const res = await apiFetch<{ user: UserInfo }>('/api/me/password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  return res.user;
+}
+
+export async function linkMyGoogleAccount(credential: string): Promise<UserInfo> {
+  if (CONFIG.demoMode) {
+    DEMO_USER.hasGoogle = true;
+    DEMO_USER.googleEmail = 'demo@gmail.com';
+    return { ...DEMO_USER };
+  }
+  const res = await apiFetch<{ user: UserInfo }>('/api/me/link-google', {
+    method: 'POST',
+    body: JSON.stringify({ credential }),
+  });
+  return res.user;
+}
+
+export async function unlinkMyGoogleAccount(): Promise<UserInfo> {
+  if (CONFIG.demoMode) {
+    DEMO_USER.hasGoogle = false;
+    DEMO_USER.googleEmail = null;
+    return { ...DEMO_USER };
+  }
+  const res = await apiFetch<{ user: UserInfo }>('/api/me/link-google', {
+    method: 'DELETE',
+  });
+  return res.user;
+}
+
+export async function deleteMyAccount(auth: {
+  credential?: string;
+  password?: string;
+}): Promise<void> {
   if (CONFIG.demoMode) {
     clearTokens();
     return;
   }
   await apiFetch<{ ok: boolean }>('/api/me', {
     method: 'DELETE',
-    body: JSON.stringify({ credential }),
+    body: JSON.stringify(auth),
   });
   clearTokens();
 }

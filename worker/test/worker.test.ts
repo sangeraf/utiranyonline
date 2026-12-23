@@ -19,9 +19,20 @@ import {
   buildCommentReplyEmail,
   buildDayPostUrl,
   buildNewPostEmail,
+  buildPasswordResetEmail,
+  buildPasswordResetUrl,
   postToFacebookPage,
   sendEmailViaWebhook,
 } from '../src/notifications.ts';
+import {
+  generateRandomToken,
+  hashPassword,
+  normalizeUsername,
+  sha256Hex,
+  validatePassword,
+  validateProfilePicture,
+  verifyPassword,
+} from '../src/password.ts';
 import type { DriveFile } from '../src/types.ts';
 import {
   base64UrlDecode,
@@ -390,4 +401,40 @@ test('Web Push VAPID JWT signing and RFC 8291 aes128gcm encryption round-trip', 
   assert.equal(decrypted[decrypted.length - 1], 2);
   const decodedText = new TextDecoder().decode(decrypted.slice(0, -1));
   assert.equal(decodedText, message);
+});
+
+test('password hashing, verification, and account validators', async () => {
+  const hash1 = await hashPassword('TitkosJelszo123!');
+  const hash2 = await hashPassword('TitkosJelszo123!');
+  assert.notEqual(hash1, hash2); // unique random salt per hash
+  assert.equal(await verifyPassword('TitkosJelszo123!', hash1), true);
+  assert.equal(await verifyPassword('RosszJelszo123!', hash1), false);
+  assert.equal(await verifyPassword('TitkosJelszo123!', 'invalid-format'), false);
+
+  assert.equal(normalizeUsername('  Nagy.Mama_2026  '), 'nagy.mama_2026');
+  assert.equal(normalizeUsername('ab'), null);
+  assert.equal(normalizeUsername('rossz nev'), null);
+
+  assert.equal(validatePassword('1234567'), 'A jelszónak legalább 8 karakter hosszúnak kell lennie.');
+  assert.equal(validatePassword('12345678'), null);
+
+  assert.equal(validateProfilePicture(null).valid, true);
+  assert.equal(validateProfilePicture('https://example.com/a.jpg').valid, true);
+  assert.equal(validateProfilePicture('data:image/jpeg;base64,/9j/4AAQ').valid, true);
+  assert.equal(validateProfilePicture('javascript:alert(1)').valid, false);
+
+  const token = generateRandomToken(32);
+  assert.ok(token.length >= 40);
+  const digest = await sha256Hex(token);
+  assert.equal(digest.length, 64);
+
+  const resetUrl = buildPasswordResetUrl({ SITE_URL: 'https://utiranyonline.hu/' }, token);
+  assert.ok(resetUrl.startsWith('https://utiranyonline.hu/#/jelszo-visszaallitas?token='));
+  const resetEmail = buildPasswordResetEmail({
+    to: 'nagyi@example.com',
+    userName: 'Nagyi',
+    resetUrl,
+  });
+  assert.ok(resetEmail.html.includes(resetUrl));
+  assert.ok(resetEmail.text.includes('Ez egy automatikus email. Értesítések kezelése:'));
 });

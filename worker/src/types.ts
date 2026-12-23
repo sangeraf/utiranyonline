@@ -22,8 +22,16 @@ export interface UserInfo {
   picture?: string;
 }
 
+export interface GoogleUserInfo extends UserInfo {
+  googleSub: string;
+}
+
 export interface AuthUser extends UserInfo {
   id: number;
+  username: string | null;
+  hasPassword: boolean;
+  hasGoogle: boolean;
+  googleEmail: string | null;
   isAdmin: boolean;
   isSuperAdmin: boolean;
   notifyNewPosts: boolean;
@@ -35,6 +43,7 @@ export interface AuthUser extends UserInfo {
 export interface ManagedUser {
   id: number;
   email: string;
+  username: string | null;
   name: string;
   picture: string | null;
   isAllowed: boolean;

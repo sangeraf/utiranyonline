@@ -33,6 +33,10 @@ export function buildAdminUsersUrl(env: Pick<Env, 'SITE_URL'>): string {
   return `${getSiteBaseUrl(env)}#/admin/felhasznalok`;
 }
 
+export function buildPasswordResetUrl(env: Pick<Env, 'SITE_URL'>, token: string): string {
+  return `${getSiteBaseUrl(env)}#/jelszo-visszaallitas?token=${encodeURIComponent(token)}`;
+}
+
 export interface EmailMessage {
   to: string;
   subject: string;
@@ -269,6 +273,28 @@ export function buildAdminPendingRegistrationEmail(opts: {
      <p style="margin:0;font-size:14px;color:#6c736e;">${escapeHtml(opts.requesterEmail)}</p>`,
     'Felhasználók kezelése',
     opts.adminUrl,
+    accountUrl
+  );
+  return { to: opts.to, subject, text, html };
+}
+
+export function buildPasswordResetEmail(opts: {
+  to: string;
+  userName: string;
+  resetUrl: string;
+  accountUrl?: string;
+}): EmailMessage {
+  const accountUrl = opts.accountUrl || DEFAULT_ACCOUNT_URL;
+  const subject = 'Jelszó visszaállítása — Útirány Online';
+  const text =
+    `Szia ${opts.userName}!\n\nJelszó-visszaállítást kértél az Útirány Online fiókodhoz. Az alábbi linken 1 órán belül megadhatsz egy új jelszót:\n\n${opts.resetUrl}\n\nHa nem te kérted ezt, nyugodtan hagyd figyelmen kívül ezt az e-mailt.` +
+    emailWatermarkText(accountUrl);
+  const html = wrapEmailHtml(
+    `<p style="margin:0 0 10px;color:#5a625d;font-size:14px;">Szia <strong style="color:#1f2421;">${escapeHtml(opts.userName)}</strong>!</p>
+     <h2 style="margin:0 0 10px;font-size:20px;color:#1f2421;">Jelszó visszaállítása</h2>
+     <p style="margin:0;font-size:14px;color:#5a625d;">Az alábbi gombra kattintva <strong>1 órán belül</strong> beállíthatsz egy új jelszót a fiókodhoz. Ha nem te kérted, nyugodtan hagyd figyelmen kívül ezt az üzenetet.</p>`,
+    'Új jelszó beállítása',
+    opts.resetUrl,
     accountUrl
   );
   return { to: opts.to, subject, text, html };

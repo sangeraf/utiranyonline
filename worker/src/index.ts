@@ -7,9 +7,11 @@ import {
 } from './auth';
 import {
   addManagedUser,
+  AuthActionError,
   countPendingRequests,
   createAccessRequest,
   createDayComment,
+  createPasswordResetToken,
   deleteDayComment,
   deleteManagedUser,
   deletePushSubscription,
@@ -28,13 +30,22 @@ import {
   getUserPushSubscriptions,
   getUserSeenDayIds,
   hasPendingAccessRequest,
+  linkGoogleAccount,
   listManagedUsers,
+  loginWithPassword,
   recordDayNotification,
+  registerWithPassword,
+  resetPasswordWithToken,
   toggleDayLike,
+  unlinkGoogleAccount,
   updateDayComment,
   updateManagedUser,
   updateUserNotificationPrefs,
+  updateUserPassword,
+  updateUserProfile,
   upsertPushSubscription,
+  verifyUserGoogleIdentity,
+  verifyUserPasswordById,
 } from './db';
 import {
   buildAccountUrl,
@@ -44,9 +55,12 @@ import {
   buildCommentReplyEmail,
   buildDayPostUrl,
   buildNewPostEmail,
+  buildPasswordResetEmail,
+  buildPasswordResetUrl,
   getSiteBaseUrl,
   postToFacebookPage,
   sendEmailsBatch,
+  sendEmailViaWebhook,
   type EmailMessage,
 } from './notifications';
 import { isWebPushConfigured, sendWebPushBatch } from './webpush';
@@ -78,8 +92,12 @@ import type {
 function serializeAuthUser(user: AuthUser, pendingRequestsCount: number) {
   return {
     email: user.email,
+    username: user.username,
     name: user.name,
     picture: user.picture,
+    hasPassword: user.hasPassword,
+    hasGoogle: user.hasGoogle,
+    googleEmail: user.googleEmail,
     isAdmin: user.isAdmin,
     isSuperAdmin: user.isSuperAdmin,
     notifyNewPosts: user.notifyNewPosts,
@@ -88,6 +106,57 @@ function serializeAuthUser(user: AuthUser, pendingRequestsCount: number) {
     notifyAccessRequests: user.notifyAccessRequests,
     pendingRequestsCount,
   };
+}
+
+async function issueAuthResponsePayload(authUser: AuthUser, db: D1Database, env: Env) {
+  const tokenPayload = {
+    userId: authUser.id,
+    email: authUser.email,
+    name: authUser.name,
+    picture: authUser.picture,
+  };
+  const [token, mediaToken, pendingRequestsCount] = await Promise.all([
+    signJwt({ ...tokenPayload, scope: 'session' }, env.SESSION_SECRET, SESSION_TTL_SECONDS),
+    signJwt({ ...tokenPayload, scope: 'media' }, env.SESSION_SECRET, MEDIA_TOKEN_TTL_SECONDS),
+    authUser.isAdmin ? countPendingRequests(db) : Promise.resolve(0),
+  ]);
+  return {
+    token,
+    mediaToken,
+    user: serializeAuthUser(authUser, pendingRequestsCount),
+  };
+}
+
+function scheduleAdminPendingRegistrationEmails(
+  db: D1Database,
+  env: Env,
+  ctx: ExecutionContext,
+  requesterName: string,
+  requesterEmail: string
+) {
+  if (!env.EMAIL_WEBHOOK_URL?.trim()) return;
+  ctx.waitUntil(
+    (async () => {
+      try {
+        const adminEmails = await getAllAdminEmails(db, env);
+        if (adminEmails.length === 0) return;
+        const adminUrl = buildAdminUsersUrl(env);
+        const accountUrl = buildAccountUrl(env);
+        const messages = adminEmails.map((to) =>
+          buildAdminPendingRegistrationEmail({
+            to,
+            requesterName,
+            requesterEmail,
+            adminUrl,
+            accountUrl,
+          })
+        );
+        await sendEmailsBatch(env, messages);
+      } catch (err) {
+        console.error('Pending registration admin notification error:', err);
+      }
+    })()
+  );
 }
 
 interface CachedTripEntry extends TripSummary {
@@ -605,27 +674,140 @@ export default {
           );
         }
 
-        const tokenPayload = {
-          userId: authUser.id,
-          email: authUser.email,
-          name: authUser.name,
-          picture: authUser.picture,
-        };
-        const [token, mediaToken, pendingRequestsCount] = await Promise.all([
-          signJwt({ ...tokenPayload, scope: 'session' }, env.SESSION_SECRET, SESSION_TTL_SECONDS),
-          signJwt({ ...tokenPayload, scope: 'media' }, env.SESSION_SECRET, MEDIA_TOKEN_TTL_SECONDS),
-          authUser.isAdmin ? countPendingRequests(db) : Promise.resolve(0),
-        ]);
+        const payload = await issueAuthResponsePayload(authUser, db, env);
+        return jsonResponse(payload, request, env);
+      }
 
-        return jsonResponse(
-          {
-            token,
-            mediaToken,
-            user: serializeAuthUser(authUser, pendingRequestsCount),
-          },
-          request,
-          env
+      // Non-Google registration (email, username, display name, password, optional picture)
+      if (path === '/api/auth/register' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as {
+          email?: string;
+          username?: string;
+          name?: string;
+          password?: string;
+          picture?: string | null;
+        };
+        const db = requireDb(env);
+        try {
+          const result = await registerWithPassword(db, env, {
+            email: body.email || '',
+            username: body.username || '',
+            name: body.name || '',
+            password: body.password || '',
+            picture: body.picture,
+          });
+          if (result.isNewPendingRequest) {
+            scheduleAdminPendingRegistrationEmails(db, env, ctx, result.name, result.email);
+          }
+          if (result.approvedUser) {
+            const payload = await issueAuthResponsePayload(result.approvedUser, db, env);
+            return jsonResponse({ ...payload, approved: true }, request, env, 201);
+          }
+          return jsonResponse({ ok: true, pending: true }, request, env, 201);
+        } catch (err) {
+          if (err instanceof AuthActionError) {
+            return jsonResponse({ error: err.message }, request, env, err.status);
+          }
+          throw err;
+        }
+      }
+
+      // Password login (email or username + password)
+      if (path === '/api/auth/login' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as {
+          identifier?: string;
+          password?: string;
+        };
+        const db = requireDb(env);
+        const result = await loginWithPassword(
+          db,
+          env,
+          body.identifier || '',
+          body.password || ''
         );
+        if (!result.ok) {
+          if (result.reason === 'pending_approval') {
+            return jsonResponse(
+              {
+                error:
+                  'A regisztrációd még admin jóváhagyásra vár. Amint elfogadják, be tudsz lépni.',
+              },
+              request,
+              env,
+              403
+            );
+          }
+          if (result.reason === 'not_allowed') {
+            return jsonResponse(
+              { error: 'Ez a fiók jelenleg nincs engedélyezve az oldal megtekintéséhez.' },
+              request,
+              env,
+              403
+            );
+          }
+          return jsonResponse(
+            { error: 'Hibás e-mail cím / felhasználónév vagy jelszó.' },
+            request,
+            env,
+            401
+          );
+        }
+        const payload = await issueAuthResponsePayload(result.user, db, env);
+        return jsonResponse(payload, request, env);
+      }
+
+      // Forgot password (sends 1-hour reset link via email webhook; always returns generic ok)
+      if (path === '/api/auth/forgot-password' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { identifier?: string };
+        const identifier = (body.identifier || '').trim();
+        if (!identifier) {
+          return jsonResponse(
+            { error: 'Add meg az e-mail címedet vagy felhasználónevedet.' },
+            request,
+            env,
+            400
+          );
+        }
+        if (!env.EMAIL_WEBHOOK_URL?.trim()) {
+          return jsonResponse(
+            { error: 'Az e-mail küldés jelenleg nincs beállítva a szerveren.' },
+            request,
+            env,
+            503
+          );
+        }
+        const db = requireDb(env);
+        const reset = await createPasswordResetToken(db, env, identifier);
+        if (reset) {
+          const resetUrl = buildPasswordResetUrl(env, reset.token);
+          const accountUrl = buildAccountUrl(env);
+          const msg = buildPasswordResetEmail({
+            to: reset.email,
+            userName: reset.name,
+            resetUrl,
+            accountUrl,
+          });
+          ctx.waitUntil(sendEmailViaWebhook(env, msg));
+        }
+        return jsonResponse({ ok: true }, request, env);
+      }
+
+      // Reset password using 1-hour token
+      if (path === '/api/auth/reset-password' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as {
+          token?: string;
+          newPassword?: string;
+        };
+        const db = requireDb(env);
+        try {
+          await resetPasswordWithToken(db, body.token || '', body.newPassword || '');
+          return jsonResponse({ ok: true }, request, env);
+        } catch (err) {
+          if (err instanceof AuthActionError) {
+            return jsonResponse({ error: err.message }, request, env, err.status);
+          }
+          throw err;
+        }
       }
 
       // Access request submission (signed with short-lived access_request token from Google login)
@@ -648,30 +830,10 @@ export default {
           email: claims.email,
           name: claims.name,
           picture: claims.picture,
+          googleSub: claims.googleSub,
         });
-        if (isNewRequest && env.EMAIL_WEBHOOK_URL?.trim()) {
-          ctx.waitUntil(
-            (async () => {
-              try {
-                const adminEmails = await getAllAdminEmails(db, env);
-                if (adminEmails.length === 0) return;
-                const adminUrl = buildAdminUsersUrl(env);
-                const accountUrl = buildAccountUrl(env);
-                const messages = adminEmails.map((to) =>
-                  buildAdminPendingRegistrationEmail({
-                    to,
-                    requesterName: claims.name,
-                    requesterEmail: claims.email,
-                    adminUrl,
-                    accountUrl,
-                  })
-                );
-                await sendEmailsBatch(env, messages);
-              } catch (err) {
-                console.error('Pending registration admin notification error:', err);
-              }
-            })()
-          );
+        if (isNewRequest) {
+          scheduleAdminPendingRegistrationEmails(db, env, ctx, claims.name, claims.email);
         }
         return jsonResponse({ ok: true }, request, env);
       }
@@ -801,6 +963,105 @@ export default {
         );
       }
 
+      // Profile update (name, email, username, picture) — available to all users
+      if (path === '/api/me/profile' && request.method === 'PATCH') {
+        const body = (await request.json().catch(() => ({}))) as {
+          name?: string;
+          email?: string;
+          username?: string | null;
+          picture?: string | null;
+        };
+        try {
+          const updated = await updateUserProfile(db, env, authUser, body);
+          const payload = await issueAuthResponsePayload(updated, db, env);
+          return jsonResponse(payload, request, env);
+        } catch (err) {
+          if (err instanceof AuthActionError) {
+            return jsonResponse({ error: err.message }, request, env, err.status);
+          }
+          throw err;
+        }
+      }
+
+      // Set or change password
+      if (path === '/api/me/password' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as {
+          currentPassword?: string;
+          newPassword?: string;
+        };
+        try {
+          const updated = await updateUserPassword(
+            db,
+            env,
+            authUser,
+            body.currentPassword,
+            body.newPassword || ''
+          );
+          const pendingRequestsCount = updated.isAdmin ? await countPendingRequests(db) : 0;
+          return jsonResponse(
+            { user: serializeAuthUser(updated, pendingRequestsCount) },
+            request,
+            env
+          );
+        } catch (err) {
+          if (err instanceof AuthActionError) {
+            return jsonResponse({ error: err.message }, request, env, err.status);
+          }
+          throw err;
+        }
+      }
+
+      // Link Google account to current user (google_sub stored separately from account email)
+      if (path === '/api/me/link-google' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { credential?: string };
+        if (!body.credential) {
+          return jsonResponse({ error: 'Hiányzó Google azonosító token.' }, request, env, 400);
+        }
+        let googleUser;
+        try {
+          googleUser = await verifyGoogleIdToken(body.credential, env.GOOGLE_CLIENT_ID);
+        } catch {
+          return jsonResponse(
+            { error: 'Érvénytelen vagy lejárt Google hitelesítés. Próbáld újra.' },
+            request,
+            env,
+            401
+          );
+        }
+        try {
+          const updated = await linkGoogleAccount(db, env, authUser, googleUser);
+          const pendingRequestsCount = updated.isAdmin ? await countPendingRequests(db) : 0;
+          return jsonResponse(
+            { user: serializeAuthUser(updated, pendingRequestsCount) },
+            request,
+            env
+          );
+        } catch (err) {
+          if (err instanceof AuthActionError) {
+            return jsonResponse({ error: err.message }, request, env, err.status);
+          }
+          throw err;
+        }
+      }
+
+      // Unlink Google account (only allowed if user has a password set)
+      if (path === '/api/me/link-google' && request.method === 'DELETE') {
+        try {
+          const updated = await unlinkGoogleAccount(db, env, authUser);
+          const pendingRequestsCount = updated.isAdmin ? await countPendingRequests(db) : 0;
+          return jsonResponse(
+            { user: serializeAuthUser(updated, pendingRequestsCount) },
+            request,
+            env
+          );
+        } catch (err) {
+          if (err instanceof AuthActionError) {
+            return jsonResponse({ error: err.message }, request, env, err.status);
+          }
+          throw err;
+        }
+      }
+
       // Notification preferences update
       if (path === '/api/me/notifications' && request.method === 'PATCH') {
         const body = (await request.json().catch(() => ({}))) as {
@@ -912,7 +1173,7 @@ export default {
         return jsonResponse({ ok: true, sent: stats.sent }, request, env);
       }
 
-      // Self-service account deletion (requires fresh Google re-authentication; forbidden for superadmin)
+      // Self-service account deletion (requires fresh Google re-auth or current password; forbidden for superadmin)
       if (path === '/api/me' && request.method === 'DELETE') {
         if (authUser.isSuperAdmin) {
           return jsonResponse(
@@ -922,32 +1183,42 @@ export default {
             403
           );
         }
-        const body = (await request.json().catch(() => ({}))) as { credential?: string };
-        if (!body.credential) {
+        const body = (await request.json().catch(() => ({}))) as {
+          credential?: string;
+          password?: string;
+        };
+        if (body.password) {
+          const valid = await verifyUserPasswordById(db, authUser.id, body.password);
+          if (!valid) {
+            return jsonResponse({ error: 'A megadott jelszó hibás.' }, request, env, 403);
+          }
+        } else if (body.credential) {
+          let verified;
+          try {
+            verified = await verifyGoogleIdToken(body.credential, env.GOOGLE_CLIENT_ID);
+          } catch {
+            return jsonResponse(
+              { error: 'Érvénytelen vagy lejárt Google hitelesítés. Próbáld újra.' },
+              request,
+              env,
+              401
+            );
+          }
+          const matches = await verifyUserGoogleIdentity(db, authUser.id, verified);
+          if (!matches) {
+            return jsonResponse(
+              { error: 'Kérlek a fiókodhoz kapcsolt Google-fiókkal hitelesíts!' },
+              request,
+              env,
+              403
+            );
+          }
+        } else {
           return jsonResponse(
-            { error: 'A fiók törléséhez újra kell hitelesítened magad Google-fiókkal.' },
+            { error: 'A fiók törléséhez jelszavas vagy Google újrahitelesítés szükséges.' },
             request,
             env,
             400
-          );
-        }
-        let verified;
-        try {
-          verified = await verifyGoogleIdToken(body.credential, env.GOOGLE_CLIENT_ID);
-        } catch {
-          return jsonResponse(
-            { error: 'Érvénytelen vagy lejárt Google hitelesítés. Próbáld újra.' },
-            request,
-            env,
-            401
-          );
-        }
-        if (verified.email.trim().toLowerCase() !== authUser.email.trim().toLowerCase()) {
-          return jsonResponse(
-            { error: 'Kérlek a jelenleg bejelentkezett Google-fiókoddal hitelesíts!' },
-            request,
-            env,
-            403
           );
         }
         await deleteSelfAccount(db, env, authUser);

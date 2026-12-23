@@ -8,16 +8,14 @@ import {
   fetchTripDetail,
   fetchTrips,
   getSessionToken,
-  loginWithGoogleCredential,
   mediaUrl,
-  submitAccessRequest,
 } from './api';
 import { Lightbox } from './components/lightbox';
 import { mountAccountView } from './components/accountView';
 import { mountAdminUsersView } from './components/adminUsersView';
+import { mountAuthView } from './components/authView';
 import { mountMyCommentsView } from './components/myCommentsView';
 import { mountDaySocial } from './components/socialSection';
-import { CONFIG } from './config';
 import { initPwa } from './push';
 import type { AccessRequestInfo, DayDetail, TripDetail, TripSummary, UserInfo } from './types';
 
@@ -45,7 +43,8 @@ type Route =
   | { name: 'day'; tripId: string; dayId: string; highlightCommentId?: number }
   | { name: 'myComments' }
   | { name: 'account' }
-  | { name: 'adminUsers' };
+  | { name: 'adminUsers' }
+  | { name: 'resetPassword'; token: string };
 
 function parseRoute(): Route {
   const rawHash = window.location.hash.replace(/^#/, '') || '/';
@@ -53,6 +52,9 @@ function parseRoute(): Route {
   const hash = pathPart || '/';
   const params = new URLSearchParams(queryPart || '');
 
+  if (hash === '/jelszo-visszaallitas') {
+    return { name: 'resetPassword', token: params.get('token') || '' };
+  }
   if (hash === '/admin/felhasznalok') {
     return { name: 'adminUsers' };
   }
@@ -222,114 +224,26 @@ function renderError(message: string): void {
 function renderLogin(
   errorMessage?: string,
   accessRequest?: AccessRequestInfo,
-  requestSuccess?: string
+  requestSuccess?: string,
+  resetToken?: string
 ): void {
-  const requestBoxHtml = requestSuccess
-    ? `<div class="success-banner">${escapeHtml(requestSuccess)}</div>`
-    : accessRequest
-      ? accessRequest.alreadyRequested
-        ? `<div class="success-banner">A hozzáférési kérelmedet már elküldted. Az admin jóváhagyása után be tudsz lépni.</div>`
-        : `<div class="request-access-box">
-            <button type="button" class="btn btn-primary" id="request-access-btn">Hozzáférés kérése</button>
-          </div>`
-      : '';
+  cleanupProfileMenuListeners?.();
+  cleanupProfileMenuListeners = null;
 
-  app.innerHTML = `
-    <div class="login-shell">
-      <div class="login-card">
-        <img class="login-logo" src="${logoUrl}" alt="Útirány Online" />
-        <h1>Útirány Online</h1>
-        <p>Az utazási napló megtekintéséhez jelentkezz be az engedélyezett Google-fiókoddal.</p>
-        <div class="google-btn-slot" id="google-signin-slot"></div>
-        ${errorMessage ? `<div class="error-banner">${escapeHtml(errorMessage)}</div>` : ''}
-        ${requestBoxHtml}
-      </div>
-    </div>
-  `;
-
-  const handleLoginError = (err: unknown) => {
-    const msg = err instanceof Error ? err.message : 'Sikertelen bejelentkezés.';
-    if (
-      err instanceof ApiError &&
-      err.status === 403 &&
-      err.data.canRequestAccess === true &&
-      typeof err.data.requestToken === 'string'
-    ) {
-      renderLogin(msg, {
-        alreadyRequested: Boolean(err.data.alreadyRequested),
-        requestToken: err.data.requestToken,
-      });
-      return;
-    }
-    renderLogin(msg);
-  };
-
-  if (accessRequest && !accessRequest.alreadyRequested && !requestSuccess) {
-    const reqBtn = document.getElementById('request-access-btn') as HTMLButtonElement | null;
-    reqBtn?.addEventListener('click', async () => {
-      reqBtn.disabled = true;
-      try {
-        await submitAccessRequest(accessRequest.requestToken);
-        renderLogin(
-          undefined,
-          undefined,
-          'Hozzáférési kérelmed elküldve! Az admin jóváhagyása után be tudsz majd lépni.'
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Nem sikerült elküldeni a kérelmet.';
-        renderLogin(msg);
+  mountAuthView(app, {
+    initialMode: resetToken ? 'reset' : 'login',
+    resetToken,
+    errorMessage,
+    accessRequest,
+    successMessage: requestSuccess,
+    onAuthenticated: (user) => {
+      currentUser = user;
+      if (window.location.hash.startsWith('#/jelszo-visszaallitas')) {
+        window.history.replaceState(null, '', '#/');
       }
-    });
-  }
-
-  const slot = document.getElementById('google-signin-slot') as HTMLElement;
-
-  if (CONFIG.demoMode) {
-    const demoBtn = document.createElement('button');
-    demoBtn.type = 'button';
-    demoBtn.className = 'btn btn-primary';
-    demoBtn.textContent = 'Bejelentkezés (Demó mód)';
-    demoBtn.addEventListener('click', async () => {
-      currentUser = await loginWithGoogleCredential('demo');
       void renderCurrentRoute(false);
-    });
-    slot.appendChild(demoBtn);
-    return;
-  }
-
-  if (!CONFIG.googleClientId) {
-    slot.innerHTML = `<div class="error-banner">Hiányzik a Google Client ID beállítás (VITE_GOOGLE_CLIENT_ID).</div>`;
-    return;
-  }
-
-  const mountGoogleButton = () => {
-    if (!window.google?.accounts?.id) {
-      window.setTimeout(mountGoogleButton, 150);
-      return;
-    }
-    window.google.accounts.id.initialize({
-      client_id: CONFIG.googleClientId,
-      callback: async (response) => {
-        try {
-          slot.innerHTML = '<div class="spinner"></div>';
-          currentUser = await loginWithGoogleCredential(response.credential);
-          void renderCurrentRoute(false);
-        } catch (err) {
-          handleLoginError(err);
-        }
-      },
-    });
-    window.google.accounts.id.renderButton(slot, {
-      theme: 'outline',
-      size: 'large',
-      text: 'signin_with',
-      shape: 'pill',
-      locale: 'hu',
-      width: 280,
-    });
-  };
-
-  mountGoogleButton();
+    },
+  });
 }
 
 function renderTripsView(trips: TripSummary[]): void {
@@ -645,6 +559,10 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
       const container = renderShell('');
       isRefreshing = false;
       await mountMyCommentsView(container, forceRefresh);
+    } else if (route.name === 'resetPassword') {
+      isRefreshing = false;
+      renderLogin(undefined, undefined, undefined, route.token);
+      return;
     } else if (route.name === 'account') {
       const container = renderShell('');
       isRefreshing = false;
@@ -653,6 +571,21 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
         currentUser,
         (updated) => {
           currentUser = updated;
+          const triggerBtn = document.getElementById('profile-menu-btn');
+          if (triggerBtn) {
+            triggerBtn.setAttribute('title', updated.name);
+            const existingAvatar = triggerBtn.querySelector('.profile-avatar');
+            if (existingAvatar) {
+              const initial = (updated.name || updated.email || '?').charAt(0).toUpperCase();
+              const wrapper = document.createElement('div');
+              wrapper.innerHTML = updated.picture
+                ? `<img class="user-avatar profile-avatar" src="${escapeHtml(updated.picture)}" alt="${escapeHtml(updated.name)}" referrerpolicy="no-referrer" />`
+                : `<span class="user-avatar profile-avatar">${escapeHtml(initial)}</span>`;
+              if (wrapper.firstElementChild) {
+                existingAvatar.replaceWith(wrapper.firstElementChild);
+              }
+            }
+          }
         },
         () => {
           clearTokens();
@@ -694,6 +627,12 @@ async function bootstrap(): Promise<void> {
     lightbox.close();
     void renderCurrentRoute(false);
   });
+
+  const initialRoute = parseRoute();
+  if (initialRoute.name === 'resetPassword') {
+    renderLogin(undefined, undefined, undefined, initialRoute.token);
+    return;
+  }
 
   if (!getSessionToken()) {
     renderLogin();

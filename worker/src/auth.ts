@@ -1,7 +1,8 @@
-import type { UserInfo } from './types';
+import type { GoogleUserInfo, UserInfo } from './types';
 
 export interface SessionClaims extends UserInfo {
   userId?: number;
+  googleSub?: string;
   scope: 'session' | 'media' | 'access_request';
   iat: number;
   exp: number;
@@ -123,6 +124,7 @@ async function getGoogleJwks(forceRefresh = false): Promise<GoogleJwk[]> {
 interface GoogleIdTokenPayload {
   iss?: string;
   aud?: string;
+  sub?: string;
   exp?: number;
   email?: string;
   email_verified?: boolean;
@@ -133,7 +135,7 @@ interface GoogleIdTokenPayload {
 export async function verifyGoogleIdToken(
   idToken: string,
   expectedClientId: string
-): Promise<UserInfo> {
+): Promise<GoogleUserInfo> {
   const parts = idToken.split('.');
   if (parts.length !== 3) {
     throw new Error('Invalid Google ID token format');
@@ -184,11 +186,12 @@ export async function verifyGoogleIdToken(
   if (typeof payload.exp !== 'number' || payload.exp <= now) {
     throw new Error('Google ID token expired');
   }
-  if (!payload.email || payload.email_verified !== true) {
+  if (!payload.sub || !payload.email || payload.email_verified !== true) {
     throw new Error('Google account email is not verified');
   }
 
   return {
+    googleSub: payload.sub,
     email: payload.email.toLowerCase(),
     name: payload.name || payload.email,
     picture: payload.picture,

@@ -1,3 +1,12 @@
+import {
+  generateRandomToken,
+  hashPassword,
+  normalizeUsername,
+  sha256Hex,
+  validatePassword,
+  validateProfilePicture,
+  verifyPassword,
+} from './password.ts';
 import type {
   AuthUser,
   CommentItem,
@@ -5,6 +14,7 @@ import type {
   DayNotificationInfo,
   DaySocial,
   Env,
+  GoogleUserInfo,
   LikeUser,
   ManagedUser,
   UserInfo,
@@ -14,6 +24,10 @@ import type {
 interface UserRow {
   id: number;
   email: string;
+  username?: string | null;
+  password_hash?: string | null;
+  google_sub?: string | null;
+  google_email?: string | null;
   name: string;
   picture: string | null;
   is_allowed: number;
@@ -64,6 +78,7 @@ let userColumnsReady = false;
 let replyColumnReady = false;
 let notificationsTableReady = false;
 let pushTableReady = false;
+let passwordResetTableReady = false;
 
 async function ensureUserColumns(db: D1Database): Promise<void> {
   if (userColumnsReady) return;
@@ -93,7 +108,52 @@ async function ensureUserColumns(db: D1Database): Promise<void> {
       .prepare('ALTER TABLE users ADD COLUMN notify_access_requests INTEGER NOT NULL DEFAULT 1')
       .run();
   }
+  if (!cols.has('username')) {
+    await db.prepare('ALTER TABLE users ADD COLUMN username TEXT').run();
+  }
+  if (!cols.has('password_hash')) {
+    await db.prepare('ALTER TABLE users ADD COLUMN password_hash TEXT').run();
+  }
+  if (!cols.has('google_sub')) {
+    await db.prepare('ALTER TABLE users ADD COLUMN google_sub TEXT').run();
+  }
+  if (!cols.has('google_email')) {
+    await db.prepare('ALTER TABLE users ADD COLUMN google_email TEXT').run();
+  }
+  await db
+    .prepare(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL'
+    )
+    .run();
+  await db
+    .prepare(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL'
+    )
+    .run();
   userColumnsReady = true;
+}
+
+async function ensurePasswordResetTable(db: D1Database): Promise<void> {
+  if (passwordResetTableReady) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
+        used_at TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      )`
+    )
+    .run();
+  await db
+    .prepare(
+      'CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user_id ON password_reset_tokens(user_id)'
+    )
+    .run();
+  passwordResetTableReady = true;
 }
 
 async function ensureNotificationsTable(db: D1Database): Promise<void> {
@@ -164,11 +224,18 @@ function displayName(name: string, email: string): string {
 function toAuthUser(row: UserRow, superAdmins: Set<string>, fallback?: UserInfo): AuthUser {
   const email = row.email.toLowerCase();
   const isSuperAdmin = superAdmins.has(email);
+  const hasPassword = Boolean(row.password_hash);
+  const hasGoogle = Boolean(row.google_sub) || !hasPassword;
+  const googleEmail = row.google_email || (!hasPassword ? email : null);
   return {
     id: row.id,
     email,
+    username: row.username ?? null,
     name: displayName(row.name || fallback?.name || '', email),
     picture: row.picture ?? fallback?.picture,
+    hasPassword,
+    hasGoogle,
+    googleEmail,
     isAdmin: isSuperAdmin || row.is_admin === 1,
     isSuperAdmin,
     notifyNewPosts: row.notify_new_posts === 1,
@@ -185,6 +252,7 @@ function toManagedUser(row: UserRow, superAdmins: Set<string>): ManagedUser {
   return {
     id: row.id,
     email,
+    username: row.username ?? null,
     name: row.name,
     picture: row.picture,
     isAllowed: isSuperAdmin ? true : row.is_allowed === 1,
@@ -199,29 +267,39 @@ function toManagedUser(row: UserRow, superAdmins: Set<string>): ManagedUser {
 export async function ensureUserOnLogin(
   db: D1Database,
   env: Pick<Env, 'ADMIN_EMAILS'>,
-  googleUser: UserInfo
+  googleUser: UserInfo & { googleSub?: string }
 ): Promise<AuthUser | null> {
   await ensureUserColumns(db);
   const email = googleUser.email.trim().toLowerCase();
-  const superAdmin = isAdminEmail(email, env);
+  const googleSub = googleUser.googleSub?.trim() || null;
+  const superAdminByGoogleEmail = isAdminEmail(email, env);
   const now = new Date().toISOString();
 
-  const existing = await db
-    .prepare('SELECT * FROM users WHERE email = ?')
-    .bind(email)
-    .first<UserRow>();
+  let existing: UserRow | null = null;
+  if (googleSub) {
+    existing = await db
+      .prepare('SELECT * FROM users WHERE google_sub = ?')
+      .bind(googleSub)
+      .first<UserRow>();
+  }
+  if (!existing) {
+    existing = await db
+      .prepare('SELECT * FROM users WHERE email = ?')
+      .bind(email)
+      .first<UserRow>();
+  }
 
   if (!existing) {
-    if (!superAdmin) {
+    if (!superAdminByGoogleEmail) {
       return null;
     }
     const inserted = await db
       .prepare(
-        `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, notify_new_posts, notify_comment_replies, notify_all_comments, created_at, last_login_at)
-         VALUES (?, ?, ?, 1, 1, NULL, 1, 1, 1, ?, ?)
+        `INSERT INTO users (email, google_sub, google_email, name, picture, is_allowed, is_admin, access_requested_at, notify_new_posts, notify_comment_replies, notify_all_comments, notify_access_requests, created_at, last_login_at)
+         VALUES (?, ?, ?, ?, ?, 1, 1, NULL, 1, 1, 1, 1, ?, ?)
          RETURNING *`
       )
-      .bind(email, googleUser.name, googleUser.picture ?? null, now, now)
+      .bind(email, googleSub, email, googleUser.name, googleUser.picture ?? null, now, now)
       .first<UserRow>();
     if (!inserted) {
       throw new Error('Nem sikerült létrehozni az admin felhasználót.');
@@ -229,20 +307,28 @@ export async function ensureUserOnLogin(
     return toAuthUser(inserted, getAdminEmailSet(env));
   }
 
+  const superAdmin = superAdminByGoogleEmail || isAdminEmail(existing.email, env);
   if (!superAdmin && existing.is_allowed !== 1) {
     return null;
   }
 
+  const nextName = existing.name?.trim() ? existing.name : googleUser.name;
+  const nextPicture = existing.picture ?? googleUser.picture ?? null;
+  const nextGoogleSub = googleSub || existing.google_sub || null;
+  const nextGoogleEmail = email;
+
   const updated = await db
     .prepare(
       `UPDATE users
-       SET name = ?, picture = ?, is_allowed = ?, is_admin = ?, access_requested_at = NULL, last_login_at = ?
+       SET name = ?, picture = ?, google_sub = ?, google_email = ?, is_allowed = ?, is_admin = ?, access_requested_at = NULL, last_login_at = ?
        WHERE id = ?
        RETURNING *`
     )
     .bind(
-      googleUser.name,
-      googleUser.picture ?? null,
+      nextName,
+      nextPicture,
+      nextGoogleSub,
+      nextGoogleEmail,
       superAdmin ? 1 : existing.is_allowed,
       superAdmin ? 1 : existing.is_admin,
       now,
@@ -268,9 +354,13 @@ export async function hasPendingAccessRequest(
   return Boolean(row);
 }
 
-export async function createAccessRequest(db: D1Database, info: UserInfo): Promise<boolean> {
+export async function createAccessRequest(
+  db: D1Database,
+  info: UserInfo & { googleSub?: string }
+): Promise<boolean> {
   await ensureUserColumns(db);
   const email = info.email.trim().toLowerCase();
+  const googleSub = info.googleSub?.trim() || null;
   const now = new Date().toISOString();
 
   const existing = await db
@@ -282,18 +372,20 @@ export async function createAccessRequest(db: D1Database, info: UserInfo): Promi
     if (existing.is_allowed === 1) return false;
     const wasAlreadyPending = Boolean(existing.access_requested_at);
     await db
-      .prepare('UPDATE users SET name = ?, picture = ?, access_requested_at = ? WHERE id = ?')
-      .bind(info.name, info.picture ?? null, now, existing.id)
+      .prepare(
+        'UPDATE users SET name = ?, picture = ?, google_sub = COALESCE(?, google_sub), google_email = COALESCE(?, google_email), access_requested_at = ? WHERE id = ?'
+      )
+      .bind(info.name, info.picture ?? null, googleSub, email, now, existing.id)
       .run();
     return !wasAlreadyPending;
   }
 
   await db
     .prepare(
-      `INSERT INTO users (email, name, picture, is_allowed, is_admin, access_requested_at, notify_new_posts, notify_comment_replies, notify_all_comments, created_at, last_login_at)
-       VALUES (?, ?, ?, 0, 0, ?, 1, 1, 1, ?, NULL)`
+      `INSERT INTO users (email, google_sub, google_email, name, picture, is_allowed, is_admin, access_requested_at, notify_new_posts, notify_comment_replies, notify_all_comments, notify_access_requests, created_at, last_login_at)
+       VALUES (?, ?, ?, ?, ?, 0, 0, ?, 1, 1, 1, 1, ?, NULL)`
     )
-    .bind(email, info.name, info.picture ?? null, now, now)
+    .bind(email, googleSub, email, info.name, info.picture ?? null, now, now)
     .run();
   return true;
 }
@@ -453,6 +545,8 @@ export async function deleteSelfAccount(
   await ensureUserColumns(db);
   await ensureReplyColumn(db);
   await ensureNotificationsTable(db);
+  await ensurePushTable(db);
+  await ensurePasswordResetTable(db);
 
   if (actor.isSuperAdmin || isAdminEmail(actor.email, env)) {
     throw new Error('Főadminisztrátor fiókja nem törölhető.');
@@ -467,6 +561,8 @@ export async function deleteSelfAccount(
     db.prepare('DELETE FROM day_comments WHERE user_id = ?').bind(actor.id),
     db.prepare('DELETE FROM day_likes WHERE user_id = ?').bind(actor.id),
     db.prepare('DELETE FROM day_views WHERE user_id = ?').bind(actor.id),
+    db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').bind(actor.id),
+    db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').bind(actor.id),
     db
       .prepare('UPDATE day_notifications SET published_by = NULL WHERE published_by = ?')
       .bind(actor.id),
@@ -1138,4 +1234,503 @@ export async function getAllAllowedPushSubscriptions(
     p256dh: r.p256dh,
     auth: r.auth,
   }));
+}
+
+// --- Password auth, profile editing, Google linking, and password reset ---
+
+export class AuthActionError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function registerWithPassword(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  input: {
+    email: string;
+    username: string;
+    name: string;
+    password: string;
+    picture?: string | null;
+  }
+): Promise<{
+  email: string;
+  name: string;
+  username: string;
+  isNewPendingRequest: boolean;
+  approvedUser: AuthUser | null;
+}> {
+  await ensureUserColumns(db);
+
+  const email = normalizeEmail(input.email || '');
+  if (!email) {
+    throw new AuthActionError('Érvénytelen e-mail cím.', 400);
+  }
+  const username = normalizeUsername(input.username || '');
+  if (!username) {
+    throw new AuthActionError(
+      'A felhasználónév 3–30 karakter lehet, és csak kisbetűket, számokat, pontot, aláhúzást vagy kötőjelet tartalmazhat.',
+      400
+    );
+  }
+  const name = (input.name || '').trim();
+  if (!name || name.length > 100) {
+    throw new AuthActionError('A megjelenített név 1 és 100 karakter között lehet.', 400);
+  }
+  const pwErr = validatePassword(input.password || '');
+  if (pwErr) {
+    throw new AuthActionError(pwErr, 400);
+  }
+  const picCheck = validateProfilePicture(input.picture);
+  if (!picCheck.valid) {
+    throw new AuthActionError(picCheck.error || 'Érvénytelen profilkép.', 400);
+  }
+
+  const existingByEmail = await db
+    .prepare('SELECT * FROM users WHERE email = ?')
+    .bind(email)
+    .first<UserRow>();
+  const existingByUsername = await db
+    .prepare('SELECT id FROM users WHERE username = ?')
+    .bind(username)
+    .first<{ id: number }>();
+
+  if (existingByUsername && (!existingByEmail || existingByUsername.id !== existingByEmail.id)) {
+    throw new AuthActionError('Ez a felhasználónév már foglalt.', 409);
+  }
+
+  const passwordHash = await hashPassword(input.password);
+  const now = new Date().toISOString();
+  const superAdmin = isAdminEmail(email, env);
+  const superAdmins = getAdminEmailSet(env);
+
+  if (existingByEmail) {
+    if (existingByEmail.is_allowed === 1) {
+      throw new AuthActionError(
+        'Ezzel az e-mail címmel már létezik jóváhagyott fiók. Jelentkezz be vagy kérj új jelszót!',
+        409
+      );
+    }
+    if (existingByEmail.password_hash) {
+      throw new AuthActionError(
+        'Ezzel az e-mail címmel már folyamatban van egy regisztrációs kérelem. Az admin jóváhagyása után be tudsz lépni.',
+        409
+      );
+    }
+    const wasAlreadyPending = Boolean(existingByEmail.access_requested_at);
+    const updated = await db
+      .prepare(
+        `UPDATE users
+         SET username = ?, name = ?, picture = COALESCE(?, picture), password_hash = ?, access_requested_at = ?
+         WHERE id = ?
+         RETURNING *`
+      )
+      .bind(username, name, picCheck.value, passwordHash, now, existingByEmail.id)
+      .first<UserRow>();
+    return {
+      email,
+      name,
+      username,
+      isNewPendingRequest: !wasAlreadyPending,
+      approvedUser: superAdmin && updated ? toAuthUser(updated, superAdmins) : null,
+    };
+  }
+
+  const inserted = await db
+    .prepare(
+      `INSERT INTO users (email, username, password_hash, name, picture, is_allowed, is_admin, access_requested_at, notify_new_posts, notify_comment_replies, notify_all_comments, notify_access_requests, created_at, last_login_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, 1, ?, ?)
+       RETURNING *`
+    )
+    .bind(
+      email,
+      username,
+      passwordHash,
+      name,
+      picCheck.value,
+      superAdmin ? 1 : 0,
+      superAdmin ? 1 : 0,
+      superAdmin ? null : now,
+      now,
+      superAdmin ? now : null
+    )
+    .first<UserRow>();
+
+  if (!inserted) {
+    throw new AuthActionError('Nem sikerült létrehozni a regisztrációt.', 500);
+  }
+
+  return {
+    email,
+    name,
+    username,
+    isNewPendingRequest: !superAdmin,
+    approvedUser: superAdmin ? toAuthUser(inserted, superAdmins) : null,
+  };
+}
+
+export async function loginWithPassword(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  rawIdentifier: string,
+  password: string
+): Promise<
+  | { ok: true; user: AuthUser }
+  | { ok: false; reason: 'invalid_credentials' | 'pending_approval' | 'not_allowed' }
+> {
+  await ensureUserColumns(db);
+  const identifier = rawIdentifier.trim().toLowerCase();
+  if (!identifier || !password) {
+    return { ok: false, reason: 'invalid_credentials' };
+  }
+
+  const row = await db
+    .prepare('SELECT * FROM users WHERE email = ? OR username = ?')
+    .bind(identifier, identifier)
+    .first<UserRow>();
+
+  if (!row || !row.password_hash) {
+    return { ok: false, reason: 'invalid_credentials' };
+  }
+
+  const valid = await verifyPassword(password, row.password_hash);
+  if (!valid) {
+    return { ok: false, reason: 'invalid_credentials' };
+  }
+
+  const superAdmins = getAdminEmailSet(env);
+  const isSuper = superAdmins.has(row.email.toLowerCase());
+  if (!isSuper && row.is_allowed !== 1) {
+    return {
+      ok: false,
+      reason: row.access_requested_at ? 'pending_approval' : 'not_allowed',
+    };
+  }
+
+  const now = new Date().toISOString();
+  const updated = await db
+    .prepare('UPDATE users SET last_login_at = ? WHERE id = ? RETURNING *')
+    .bind(now, row.id)
+    .first<UserRow>();
+
+  return { ok: true, user: toAuthUser(updated || row, superAdmins) };
+}
+
+export async function verifyUserPasswordById(
+  db: D1Database,
+  userId: number,
+  password: string
+): Promise<boolean> {
+  await ensureUserColumns(db);
+  const row = await db
+    .prepare('SELECT password_hash FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ password_hash: string | null }>();
+  if (!row?.password_hash) return false;
+  return verifyPassword(password, row.password_hash);
+}
+
+export async function verifyUserGoogleIdentity(
+  db: D1Database,
+  userId: number,
+  googleUser: GoogleUserInfo
+): Promise<boolean> {
+  await ensureUserColumns(db);
+  const row = await db
+    .prepare('SELECT email, google_sub, google_email FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ email: string; google_sub: string | null; google_email: string | null }>();
+  if (!row) return false;
+  if (row.google_sub) {
+    return row.google_sub === googleUser.googleSub;
+  }
+  const verifiedEmail = googleUser.email.trim().toLowerCase();
+  return (
+    (row.google_email && row.google_email.trim().toLowerCase() === verifiedEmail) ||
+    row.email.trim().toLowerCase() === verifiedEmail
+  );
+}
+
+export async function updateUserProfile(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  actor: AuthUser,
+  patch: {
+    name?: string;
+    email?: string;
+    username?: string | null;
+    picture?: string | null;
+  }
+): Promise<AuthUser> {
+  await ensureUserColumns(db);
+  const existing = await db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .bind(actor.id)
+    .first<UserRow>();
+  if (!existing) {
+    throw new AuthActionError('A felhasználó nem található.', 404);
+  }
+
+  let nextName = existing.name;
+  if (patch.name !== undefined) {
+    const trimmed = patch.name.trim();
+    if (!trimmed || trimmed.length > 100) {
+      throw new AuthActionError('A megjelenített név 1 és 100 karakter között lehet.', 400);
+    }
+    nextName = trimmed;
+  }
+
+  let nextEmail = existing.email.toLowerCase();
+  if (patch.email !== undefined) {
+    const normalized = normalizeEmail(patch.email);
+    if (!normalized) {
+      throw new AuthActionError('Érvénytelen e-mail cím.', 400);
+    }
+    if (normalized !== nextEmail) {
+      if (actor.isSuperAdmin) {
+        throw new AuthActionError('Főadminisztrátor e-mail címe nem módosítható.', 403);
+      }
+      const conflict = await db
+        .prepare('SELECT id FROM users WHERE email = ? AND id != ?')
+        .bind(normalized, actor.id)
+        .first<{ id: number }>();
+      if (conflict) {
+        throw new AuthActionError('Ez az e-mail cím már foglalt.', 409);
+      }
+      nextEmail = normalized;
+    }
+  }
+
+  let nextUsername = existing.username ?? null;
+  if (patch.username !== undefined) {
+    if (patch.username === null || patch.username.trim() === '') {
+      nextUsername = null;
+    } else {
+      const normalized = normalizeUsername(patch.username);
+      if (!normalized) {
+        throw new AuthActionError(
+          'A felhasználónév 3–30 karakter lehet, és csak kisbetűket, számokat, pontot, aláhúzást vagy kötőjelet tartalmazhat.',
+          400
+        );
+      }
+      const conflict = await db
+        .prepare('SELECT id FROM users WHERE username = ? AND id != ?')
+        .bind(normalized, actor.id)
+        .first<{ id: number }>();
+      if (conflict) {
+        throw new AuthActionError('Ez a felhasználónév már foglalt.', 409);
+      }
+      nextUsername = normalized;
+    }
+  }
+
+  let nextPicture = existing.picture;
+  if (patch.picture !== undefined) {
+    const picCheck = validateProfilePicture(patch.picture);
+    if (!picCheck.valid) {
+      throw new AuthActionError(picCheck.error || 'Érvénytelen profilkép.', 400);
+    }
+    nextPicture = picCheck.value;
+  }
+
+  const updated = await db
+    .prepare(
+      `UPDATE users
+       SET name = ?, email = ?, username = ?, picture = ?
+       WHERE id = ?
+       RETURNING *`
+    )
+    .bind(nextName, nextEmail, nextUsername, nextPicture, actor.id)
+    .first<UserRow>();
+
+  return toAuthUser(updated || existing, getAdminEmailSet(env));
+}
+
+export async function updateUserPassword(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  actor: AuthUser,
+  currentPassword: string | undefined,
+  newPassword: string
+): Promise<AuthUser> {
+  await ensureUserColumns(db);
+  const pwErr = validatePassword(newPassword || '');
+  if (pwErr) {
+    throw new AuthActionError(pwErr, 400);
+  }
+
+  const existing = await db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .bind(actor.id)
+    .first<UserRow>();
+  if (!existing) {
+    throw new AuthActionError('A felhasználó nem található.', 404);
+  }
+
+  if (existing.password_hash) {
+    if (!currentPassword) {
+      throw new AuthActionError('Add meg a jelenlegi jelszavadat.', 400);
+    }
+    const valid = await verifyPassword(currentPassword, existing.password_hash);
+    if (!valid) {
+      throw new AuthActionError('A jelenlegi jelszó hibás.', 403);
+    }
+  }
+
+  const nextHash = await hashPassword(newPassword);
+  const updated = await db
+    .prepare('UPDATE users SET password_hash = ? WHERE id = ? RETURNING *')
+    .bind(nextHash, actor.id)
+    .first<UserRow>();
+
+  return toAuthUser(updated || existing, getAdminEmailSet(env));
+}
+
+export async function linkGoogleAccount(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  actor: AuthUser,
+  googleUser: GoogleUserInfo
+): Promise<AuthUser> {
+  await ensureUserColumns(db);
+  const conflict = await db
+    .prepare('SELECT id FROM users WHERE google_sub = ? AND id != ?')
+    .bind(googleUser.googleSub, actor.id)
+    .first<{ id: number }>();
+  if (conflict) {
+    throw new AuthActionError('Ez a Google-fiók már egy másik felhasználóhoz van kapcsolva.', 409);
+  }
+
+  const updated = await db
+    .prepare(
+      `UPDATE users
+       SET google_sub = ?, google_email = ?
+       WHERE id = ?
+       RETURNING *`
+    )
+    .bind(googleUser.googleSub, googleUser.email.trim().toLowerCase(), actor.id)
+    .first<UserRow>();
+
+  if (!updated) {
+    throw new AuthActionError('A felhasználó nem található.', 404);
+  }
+  return toAuthUser(updated, getAdminEmailSet(env));
+}
+
+export async function unlinkGoogleAccount(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  actor: AuthUser
+): Promise<AuthUser> {
+  await ensureUserColumns(db);
+  const existing = await db
+    .prepare('SELECT * FROM users WHERE id = ?')
+    .bind(actor.id)
+    .first<UserRow>();
+  if (!existing) {
+    throw new AuthActionError('A felhasználó nem található.', 404);
+  }
+  if (!existing.password_hash) {
+    throw new AuthActionError(
+      'Előbb állíts be egy jelszót, mielőtt leválasztod a Google-fiókot, hogy továbbra is be tudj lépni.',
+      400
+    );
+  }
+
+  const updated = await db
+    .prepare('UPDATE users SET google_sub = NULL, google_email = NULL WHERE id = ? RETURNING *')
+    .bind(actor.id)
+    .first<UserRow>();
+
+  return toAuthUser(updated || existing, getAdminEmailSet(env));
+}
+
+export async function createPasswordResetToken(
+  db: D1Database,
+  env: Pick<Env, 'ADMIN_EMAILS'>,
+  rawIdentifier: string
+): Promise<{ email: string; name: string; token: string } | null> {
+  await ensureUserColumns(db);
+  await ensurePasswordResetTable(db);
+
+  const identifier = rawIdentifier.trim().toLowerCase();
+  if (!identifier) return null;
+
+  const row = await db
+    .prepare('SELECT * FROM users WHERE email = ? OR username = ?')
+    .bind(identifier, identifier)
+    .first<UserRow>();
+  if (!row) return null;
+
+  const isSuper = isAdminEmail(row.email, env);
+  if (!isSuper && row.is_allowed !== 1) {
+    return null;
+  }
+
+  const token = generateRandomToken(32);
+  const tokenHash = await sha256Hex(token);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+
+  await db
+    .prepare('DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL')
+    .bind(row.id)
+    .run();
+  await db
+    .prepare(
+      `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, used_at, created_at)
+       VALUES (?, ?, ?, NULL, ?)`
+    )
+    .bind(row.id, tokenHash, expiresAt, now.toISOString())
+    .run();
+
+  return {
+    email: row.email.toLowerCase(),
+    name: displayName(row.name, row.email),
+    token,
+  };
+}
+
+export async function resetPasswordWithToken(
+  db: D1Database,
+  rawToken: string,
+  newPassword: string
+): Promise<void> {
+  await ensureUserColumns(db);
+  await ensurePasswordResetTable(db);
+
+  const token = rawToken.trim();
+  if (!token) {
+    throw new AuthActionError('Hiányzó visszaállító kód.', 400);
+  }
+  const pwErr = validatePassword(newPassword || '');
+  if (pwErr) {
+    throw new AuthActionError(pwErr, 400);
+  }
+
+  const tokenHash = await sha256Hex(token);
+  const row = await db
+    .prepare(
+      'SELECT id, user_id, expires_at, used_at FROM password_reset_tokens WHERE token_hash = ?'
+    )
+    .bind(tokenHash)
+    .first<{ id: number; user_id: number; expires_at: string; used_at: string | null }>();
+
+  if (!row || row.used_at || new Date(row.expires_at).getTime() <= Date.now()) {
+    throw new AuthActionError('A jelszó-visszaállító link érvénytelen vagy lejárt.', 400);
+  }
+
+  const nextHash = await hashPassword(newPassword);
+  const now = new Date().toISOString();
+  await db.batch([
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(nextHash, row.user_id),
+    db.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?').bind(now, row.id),
+    db
+      .prepare('DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL')
+      .bind(row.user_id),
+  ]);
 }

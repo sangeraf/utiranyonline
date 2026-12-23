@@ -71,6 +71,7 @@ export async function mountAdminUsersView(
                             <span class="status-badge badge-request">Kérelem</span>
                           </div>
                           <div class="user-row-meta">
+                            ${u.username ? `<span>@${escapeHtml(u.username)}</span> • ` : ''}
                             <span>${escapeHtml(u.email)}</span> •
                             <span>Kérve: ${escapeHtml(formatDate(u.accessRequestedAt))}</span>
                           </div>
@@ -98,7 +99,7 @@ export async function mountAdminUsersView(
       <div class="page-toolbar">
         <div>
           <h1 class="page-title">Felhasználók</h1>
-          <p class="page-subtitle">Csak az itt engedélyezett Google-fiókok láthatják az oldalt.</p>
+          <p class="page-subtitle">Csak az itt engedélyezett felhasználók láthatják az oldalt.</p>
         </div>
       </div>
 
