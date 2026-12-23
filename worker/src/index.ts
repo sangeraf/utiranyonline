@@ -85,6 +85,7 @@ function serializeAuthUser(user: AuthUser, pendingRequestsCount: number) {
     notifyNewPosts: user.notifyNewPosts,
     notifyCommentReplies: user.notifyCommentReplies,
     notifyAllComments: user.notifyAllComments,
+    notifyAccessRequests: user.notifyAccessRequests,
     pendingRequestsCount,
   };
 }
@@ -806,6 +807,7 @@ export default {
           notifyNewPosts?: boolean;
           notifyCommentReplies?: boolean;
           notifyAllComments?: boolean;
+          notifyAccessRequests?: boolean;
         };
         const updated = await updateUserNotificationPrefs(db, env, authUser, body);
         const pendingRequestsCount = updated.isAdmin ? await countPendingRequests(db) : 0;

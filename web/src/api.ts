@@ -184,6 +184,7 @@ export async function updateNotificationPrefs(prefs: {
   notifyNewPosts?: boolean;
   notifyCommentReplies?: boolean;
   notifyAllComments?: boolean;
+  notifyAccessRequests?: boolean;
 }): Promise<UserInfo> {
   if (CONFIG.demoMode) {
     if (typeof prefs.notifyNewPosts === 'boolean') DEMO_USER.notifyNewPosts = prefs.notifyNewPosts;
@@ -192,6 +193,9 @@ export async function updateNotificationPrefs(prefs: {
     }
     if (typeof prefs.notifyAllComments === 'boolean') {
       DEMO_USER.notifyAllComments = prefs.notifyAllComments;
+    }
+    if (typeof prefs.notifyAccessRequests === 'boolean') {
+      DEMO_USER.notifyAccessRequests = prefs.notifyAccessRequests;
     }
     return { ...DEMO_USER };
   }

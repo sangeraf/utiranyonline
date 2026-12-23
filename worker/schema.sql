@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS users (
   notify_new_posts INTEGER NOT NULL DEFAULT 1,
   notify_comment_replies INTEGER NOT NULL DEFAULT 1,
   notify_all_comments INTEGER NOT NULL DEFAULT 1,
+  notify_access_requests INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   last_login_at TEXT
 );

@@ -7,6 +7,7 @@ export interface UserInfo {
   notifyNewPosts?: boolean;
   notifyCommentReplies?: boolean;
   notifyAllComments?: boolean;
+  notifyAccessRequests?: boolean;
   pendingRequestsCount?: number;
 }
 

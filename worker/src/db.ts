@@ -22,6 +22,7 @@ interface UserRow {
   notify_new_posts: number;
   notify_comment_replies: number;
   notify_all_comments: number;
+  notify_access_requests?: number;
   created_at: string;
   last_login_at: string | null;
 }
@@ -85,6 +86,11 @@ async function ensureUserColumns(db: D1Database): Promise<void> {
   if (!cols.has('notify_all_comments')) {
     await db
       .prepare('ALTER TABLE users ADD COLUMN notify_all_comments INTEGER NOT NULL DEFAULT 0')
+      .run();
+  }
+  if (!cols.has('notify_access_requests')) {
+    await db
+      .prepare('ALTER TABLE users ADD COLUMN notify_access_requests INTEGER NOT NULL DEFAULT 1')
       .run();
   }
   userColumnsReady = true;
@@ -168,6 +174,7 @@ function toAuthUser(row: UserRow, superAdmins: Set<string>, fallback?: UserInfo)
     notifyNewPosts: row.notify_new_posts === 1,
     notifyCommentReplies: row.notify_comment_replies === 1,
     notifyAllComments: row.notify_all_comments === 1,
+    notifyAccessRequests: row.notify_access_requests !== 0,
   };
 }
 
@@ -803,6 +810,7 @@ export async function updateUserNotificationPrefs(
     notifyNewPosts?: boolean;
     notifyCommentReplies?: boolean;
     notifyAllComments?: boolean;
+    notifyAccessRequests?: boolean;
   }
 ): Promise<AuthUser> {
   await ensureUserColumns(db);
@@ -832,15 +840,22 @@ export async function updateUserNotificationPrefs(
         ? 1
         : 0
       : existing.notify_all_comments;
+  const existingAccessReq = existing.notify_access_requests === 0 ? 0 : 1;
+  const nextAccessRequests =
+    actor.isAdmin && typeof prefs.notifyAccessRequests === 'boolean'
+      ? prefs.notifyAccessRequests
+        ? 1
+        : 0
+      : existingAccessReq;
 
   const updated = await db
     .prepare(
       `UPDATE users
-       SET notify_new_posts = ?, notify_comment_replies = ?, notify_all_comments = ?
+       SET notify_new_posts = ?, notify_comment_replies = ?, notify_all_comments = ?, notify_access_requests = ?
        WHERE id = ?
        RETURNING *`
     )
-    .bind(nextNewPosts, nextReplies, nextAllComments, actor.id)
+    .bind(nextNewPosts, nextReplies, nextAllComments, nextAccessRequests, actor.id)
     .first<UserRow>();
 
   return toAuthUser(updated || existing, getAdminEmailSet(env));
@@ -961,13 +976,27 @@ export async function getAllAdminEmails(
   env: Pick<Env, 'ADMIN_EMAILS'>
 ): Promise<string[]> {
   await ensureUserColumns(db);
-  const emails = new Set<string>(getAdminEmailSet(env));
+  const superAdmins = getAdminEmailSet(env);
+  const emails = new Set<string>(superAdmins);
   const res = await db
-    .prepare('SELECT email FROM users WHERE is_allowed = 1 AND is_admin = 1')
-    .all<{ email: string }>();
+    .prepare('SELECT email, is_allowed, is_admin, notify_access_requests FROM users')
+    .all<{
+      email: string;
+      is_allowed: number;
+      is_admin: number;
+      notify_access_requests: number;
+    }>();
   for (const row of res.results || []) {
     const email = row.email.trim().toLowerCase();
-    if (email) emails.add(email);
+    if (!email) continue;
+    const isSuper = superAdmins.has(email);
+    const isAdmin = isSuper || (row.is_admin === 1 && row.is_allowed === 1);
+    if (!isAdmin) continue;
+    if (row.notify_access_requests === 0) {
+      emails.delete(email);
+    } else {
+      emails.add(email);
+    }
   }
   return Array.from(emails);
 }

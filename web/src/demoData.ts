@@ -36,6 +36,7 @@ export const DEMO_USER: UserInfo = {
   notifyNewPosts: true,
   notifyCommentReplies: true,
   notifyAllComments: false,
+  notifyAccessRequests: true,
   pendingRequestsCount: 1,
 };
 

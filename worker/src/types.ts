@@ -29,6 +29,7 @@ export interface AuthUser extends UserInfo {
   notifyNewPosts: boolean;
   notifyCommentReplies: boolean;
   notifyAllComments: boolean;
+  notifyAccessRequests: boolean;
 }
 
 export interface ManagedUser {

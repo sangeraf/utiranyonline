@@ -128,6 +128,18 @@ export function mountAccountView(
                     data-pref="notifyAllComments"
                     ${user.notifyAllComments ? 'checked' : ''}
                   />
+                </label>
+                <label class="toggle-row">
+                  <span class="toggle-text">
+                    <strong>Új regisztrációk (admin)</strong>
+                    <span>Értesítés, ha új felhasználó kér hozzáférést az oldalhoz.</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    class="notify-checkbox"
+                    data-pref="notifyAccessRequests"
+                    ${user.notifyAccessRequests !== false ? 'checked' : ''}
+                  />
                 </label>`
               : ''
           }
@@ -246,7 +258,8 @@ export function mountAccountView(
         const pref = checkbox.dataset.pref as
           | 'notifyNewPosts'
           | 'notifyCommentReplies'
-          | 'notifyAllComments';
+          | 'notifyAllComments'
+          | 'notifyAccessRequests';
         checkbox.disabled = true;
         errorMsg = null;
         successMsg = null;
