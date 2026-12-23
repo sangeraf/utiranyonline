@@ -132,7 +132,10 @@ export function mountAccountView(
               : ''
           }
         </div>
+      </section>
 
+      <section class="pwa-section">
+        <h2 class="account-section-title">Facebook</h2>
         <div class="fb-follow-note">
           <span>Kövesd a Facebook-oldalt, hogy naprakész maradj:</span>
           <a href="${FACEBOOK_PAGE_URL}" target="_blank" rel="noopener noreferrer">${FACEBOOK_PAGE_URL}</a>
