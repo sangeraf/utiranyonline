@@ -18,6 +18,7 @@ import { mountAdminUsersView } from './components/adminUsersView';
 import { mountMyCommentsView } from './components/myCommentsView';
 import { mountDaySocial } from './components/socialSection';
 import { CONFIG } from './config';
+import { initPwa } from './push';
 import type { AccessRequestInfo, DayDetail, TripDetail, TripSummary, UserInfo } from './types';
 
 const app = document.getElementById('app') as HTMLDivElement;
@@ -688,6 +689,7 @@ async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
+  initPwa();
   window.addEventListener('hashchange', () => {
     lightbox.close();
     void renderCurrentRoute(false);

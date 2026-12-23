@@ -23,6 +23,12 @@ import {
   sendEmailViaWebhook,
 } from '../src/notifications.ts';
 import type { DriveFile } from '../src/types.ts';
+import {
+  base64UrlDecode,
+  base64UrlEncode,
+  createVapidJwt,
+  encryptWebPushPayload,
+} from '../src/webpush.ts';
 
 test('parseDayText extracts metadata, title, sections, subsections, inline styles, and lists', () => {
   const input = `
@@ -279,4 +285,109 @@ test('YouTube embeds and Drive video classification work safely', () => {
   assert.equal(isVideoFile({ id: '1', name: 'clip.mp4', mimeType: 'video/mp4' }), true);
   assert.equal(isMediaFile({ id: '1', name: 'clip.mov', mimeType: 'video/quicktime' }), true);
   assert.equal(isVideoFile({ id: '2', name: 'pic.jpg', mimeType: 'image/jpeg' }), false);
+});
+
+test('Web Push VAPID JWT signing and RFC 8291 aes128gcm encryption round-trip', async () => {
+  // Generate a P-256 VAPID keypair and verify the signed ES256 JWT
+  const vapidPair = (await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify']
+  )) as CryptoKeyPair;
+  const vapidPubRaw = new Uint8Array(
+    (await crypto.subtle.exportKey('raw', vapidPair.publicKey)) as ArrayBuffer
+  );
+  const vapidJwk = await crypto.subtle.exportKey('jwk', vapidPair.privateKey);
+  const vapidPubB64 = base64UrlEncode(vapidPubRaw);
+  const vapidPrivB64 = vapidJwk.d!;
+
+  const jwt = await createVapidJwt(
+    'https://fcm.googleapis.com',
+    'mailto:utiranyonline@gmail.com',
+    vapidPubB64,
+    vapidPrivB64
+  );
+  const parts = jwt.split('.');
+  assert.equal(parts.length, 3);
+  const sigBytes = base64UrlDecode(parts[2]);
+  const dataBytes = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+  const verified = await crypto.subtle.verify(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    vapidPair.publicKey,
+    sigBytes,
+    dataBytes
+  );
+  assert.equal(verified, true);
+
+  // Generate subscriber ECDH P-256 keypair + 16-byte auth secret and encrypt a payload
+  const subPair = (await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveBits']
+  )) as CryptoKeyPair;
+  const subPubRaw = new Uint8Array(
+    (await crypto.subtle.exportKey('raw', subPair.publicKey)) as ArrayBuffer
+  );
+  const authSecret = new Uint8Array(16);
+  crypto.getRandomValues(authSecret);
+
+  const message = JSON.stringify({ title: 'Új bejegyzés', body: 'Róma 1. nap', url: 'https://utiranyonline.hu/' });
+  const encrypted = await encryptWebPushPayload(
+    message,
+    base64UrlEncode(subPubRaw),
+    base64UrlEncode(authSecret)
+  );
+
+  // Parse RFC 8188 header: salt(16) || rs(4) || idlen(1=65) || asPub(65) || ciphertext
+  assert.ok(encrypted.length > 86);
+  const salt = encrypted.slice(0, 16);
+  const rs = new DataView(encrypted.buffer, encrypted.byteOffset + 16, 4).getUint32(0, false);
+  const idlen = encrypted[20];
+  assert.equal(rs, 4096);
+  assert.equal(idlen, 65);
+  const asPubRaw = encrypted.slice(21, 86);
+  const ciphertext = encrypted.slice(86);
+
+  // Decrypt on the subscriber side to verify RFC 8291 compliance
+  const asPubKey = await crypto.subtle.importKey(
+    'raw',
+    asPubRaw,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    []
+  );
+  const sharedBits = new Uint8Array(
+    (await crypto.subtle.deriveBits(
+      { name: 'ECDH', public: asPubKey } as unknown as SubtleCryptoDeriveKeyAlgorithm,
+      subPair.privateKey,
+      256
+    )) as ArrayBuffer
+  );
+  const hmac = async (k: Uint8Array, d: Uint8Array) => {
+    const key = await crypto.subtle.importKey('raw', k, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return new Uint8Array((await crypto.subtle.sign('HMAC', key, d)) as ArrayBuffer);
+  };
+  const concat = (...arrs: Uint8Array[]) => {
+    const out = new Uint8Array(arrs.reduce((s, a) => s + a.length, 0));
+    let o = 0;
+    for (const a of arrs) {
+      out.set(a, o);
+      o += a.length;
+    }
+    return out;
+  };
+  const enc = new TextEncoder();
+  const prkKey = await hmac(authSecret, sharedBits);
+  const ikm = (await hmac(prkKey, concat(enc.encode('WebPush: info\0'), subPubRaw, asPubRaw, new Uint8Array([1])))).slice(0, 32);
+  const prk = await hmac(salt, ikm);
+  const cek = (await hmac(prk, concat(enc.encode('Content-Encoding: aes128gcm\0'), new Uint8Array([1])))).slice(0, 16);
+  const nonce = (await hmac(prk, concat(enc.encode('Content-Encoding: nonce\0'), new Uint8Array([1])))).slice(0, 12);
+
+  const aesKey = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['decrypt']);
+  const decrypted = new Uint8Array(
+    (await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, aesKey, ciphertext)) as ArrayBuffer
+  );
+  assert.equal(decrypted[decrypted.length - 1], 2);
+  const decodedText = new TextDecoder().decode(decrypted.slice(0, -1));
+  assert.equal(decodedText, message);
 });

@@ -12,16 +12,20 @@ import {
   createDayComment,
   deleteDayComment,
   deleteManagedUser,
+  deletePushSubscription,
+  deletePushSubscriptionsByEndpoints,
   deleteSelfAccount,
   ensureUserOnLogin,
   getAdminCommentSubscriberEmails,
   getAllAdminEmails,
+  getAllAllowedPushSubscriptions,
   getAuthorizedUser,
   getCommentReplyRecipient,
   getDayNotification,
   getDaySocial,
   getNewPostSubscriberEmails,
   getUserComments,
+  getUserPushSubscriptions,
   getUserSeenDayIds,
   hasPendingAccessRequest,
   listManagedUsers,
@@ -30,6 +34,7 @@ import {
   updateDayComment,
   updateManagedUser,
   updateUserNotificationPrefs,
+  upsertPushSubscription,
 } from './db';
 import {
   buildAccountUrl,
@@ -39,10 +44,12 @@ import {
   buildCommentReplyEmail,
   buildDayPostUrl,
   buildNewPostEmail,
+  getSiteBaseUrl,
   postToFacebookPage,
   sendEmailsBatch,
   type EmailMessage,
 } from './notifications';
+import { isWebPushConfigured, sendWebPushBatch } from './webpush';
 import {
   compareHuNatural,
   DriveClient,
@@ -426,6 +433,9 @@ async function executeDayPublish(
         emailsSent: number;
         emailsFailed: number;
         emailConfigured: boolean;
+        pushSent: number;
+        pushFailed: number;
+        pushConfigured: boolean;
       };
     }
 > {
@@ -451,9 +461,10 @@ async function executeDayPublish(
     day.date ? ` (${day.date})` : ''
   }`;
 
-  const [fbResult, subscriberEmails] = await Promise.all([
+  const [fbResult, subscriberEmails, pushSubs] = await Promise.all([
     postToFacebookPage(env, fbMessage, postUrl),
     getNewPostSubscriberEmails(db),
+    isWebPushConfigured(env) ? getAllAllowedPushSubscriptions(db) : Promise.resolve([]),
   ]);
 
   const accountUrl = buildAccountUrl(env);
@@ -467,7 +478,21 @@ async function executeDayPublish(
       accountUrl,
     })
   );
-  const emailStats = await sendEmailsBatch(env, emailMessages);
+  const iconUrl = `${getSiteBaseUrl(env)}icon-192.png`;
+  const [emailStats, pushStats] = await Promise.all([
+    sendEmailsBatch(env, emailMessages),
+    sendWebPushBatch(env, pushSubs, {
+      title: `Új bejegyzés: ${day.tripTitle}`,
+      body: `${day.title}${day.date ? ` (${day.date})` : ''}`,
+      url: postUrl,
+      icon: iconUrl,
+      tag: `post-${dayId}`,
+    }),
+  ]);
+
+  if (pushStats.expiredEndpoints.length > 0) {
+    ctx.waitUntil(deletePushSubscriptionsByEndpoints(db, pushStats.expiredEndpoints));
+  }
 
   const notification = await recordDayNotification(
     db,
@@ -487,6 +512,9 @@ async function executeDayPublish(
       emailsSent: emailStats.sent,
       emailsFailed: emailStats.failed,
       emailConfigured: Boolean(env.EMAIL_WEBHOOK_URL?.trim()),
+      pushSent: pushStats.sent,
+      pushFailed: pushStats.failed,
+      pushConfigured: isWebPushConfigured(env),
     },
   };
 }
@@ -786,6 +814,100 @@ export default {
           request,
           env
         );
+      }
+
+      // Web Push configuration (VAPID public key)
+      if (path === '/api/push/config' && request.method === 'GET') {
+        const enabled = isWebPushConfigured(env);
+        return jsonResponse(
+          {
+            enabled,
+            publicKey: enabled ? (env.VAPID_PUBLIC_KEY || '').trim() : null,
+          },
+          request,
+          env
+        );
+      }
+
+      // Save Web Push subscription for current user
+      if (path === '/api/push/subscribe' && request.method === 'POST') {
+        if (!isWebPushConfigured(env)) {
+          return jsonResponse(
+            { error: 'A telefonos értesítések még nincsenek beállítva a szerveren.' },
+            request,
+            env,
+            503
+          );
+        }
+        const body = (await request.json().catch(() => ({}))) as {
+          endpoint?: string;
+          keys?: { p256dh?: string; auth?: string };
+        };
+        const endpoint = (body.endpoint || '').trim();
+        const p256dh = (body.keys?.p256dh || '').trim();
+        const auth = (body.keys?.auth || '').trim();
+        if (!endpoint || !endpoint.startsWith('https://') || !p256dh || !auth) {
+          return jsonResponse(
+            { error: 'Érvénytelen értesítési feliratkozás.' },
+            request,
+            env,
+            400
+          );
+        }
+        const userAgent = request.headers.get('User-Agent')?.slice(0, 250) || null;
+        await upsertPushSubscription(db, authUser.id, endpoint, p256dh, auth, userAgent);
+        return jsonResponse({ ok: true }, request, env);
+      }
+
+      // Remove Web Push subscription for current user
+      if (path === '/api/push/unsubscribe' && request.method === 'POST') {
+        const body = (await request.json().catch(() => ({}))) as { endpoint?: string };
+        const endpoint = (body.endpoint || '').trim();
+        if (endpoint) {
+          await deletePushSubscription(db, authUser.id, endpoint);
+        }
+        return jsonResponse({ ok: true }, request, env);
+      }
+
+      // Send a test push notification to current user's subscribed devices
+      if (path === '/api/push/test' && request.method === 'POST') {
+        if (!isWebPushConfigured(env)) {
+          return jsonResponse(
+            { error: 'A telefonos értesítések még nincsenek beállítva a szerveren.' },
+            request,
+            env,
+            503
+          );
+        }
+        const subs = await getUserPushSubscriptions(db, authUser.id);
+        if (subs.length === 0) {
+          return jsonResponse(
+            { error: 'Nincs aktív telefonos értesítési feliratkozás ezen a fiókon.' },
+            request,
+            env,
+            400
+          );
+        }
+        const baseUrl = getSiteBaseUrl(env);
+        const stats = await sendWebPushBatch(env, subs, {
+          title: 'Útirány Online — Teszt értesítés',
+          body: 'Nagyszerű! Működnek a telefonos értesítések az új bejegyzésekről.',
+          url: baseUrl,
+          icon: `${baseUrl}icon-192.png`,
+          tag: 'utirany-test',
+        });
+        if (stats.expiredEndpoints.length > 0) {
+          await deletePushSubscriptionsByEndpoints(db, stats.expiredEndpoints);
+        }
+        if (stats.sent === 0) {
+          return jsonResponse(
+            { error: 'Nem sikerült elküldeni a teszt értesítést. Próbáld újra bekapcsolni.' },
+            request,
+            env,
+            502
+          );
+        }
+        return jsonResponse({ ok: true, sent: stats.sent }, request, env);
       }
 
       // Self-service account deletion (requires fresh Google re-authentication; forbidden for superadmin)

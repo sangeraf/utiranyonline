@@ -1,5 +1,16 @@
 import { deleteMyAccount, updateNotificationPrefs } from '../api';
 import { CONFIG } from '../config';
+import {
+  canTriggerInstallPrompt,
+  disablePushNotifications,
+  enablePushNotifications,
+  getPushStatus,
+  isRunningAsInstalledApp,
+  onInstallAvailabilityChange,
+  testPushNotification,
+  triggerInstallPrompt,
+  type PushStatus,
+} from '../push';
 import type { UserInfo } from '../types';
 
 const FACEBOOK_PAGE_URL = 'https://www.facebook.com/profile.php?id=61597828504151';
@@ -25,6 +36,26 @@ export function mountAccountView(
   let showDeleteConfirm = false;
   let deleteChecked = false;
   let deleting = false;
+  let pushBusy = false;
+  let pushStatus: PushStatus = {
+    supported: false,
+    serverEnabled: false,
+    subscribed: false,
+    permission: 'unsupported',
+  };
+  let pushLoaded = false;
+
+  const refreshPushStatus = async () => {
+    pushStatus = await getPushStatus();
+    pushLoaded = true;
+    render();
+  };
+
+  onInstallAvailabilityChange(() => {
+    if (document.body.contains(container)) {
+      render();
+    }
+  });
 
   const render = () => {
     container.innerHTML = `
@@ -108,6 +139,70 @@ export function mountAccountView(
         </div>
       </section>
 
+      <section class="pwa-section">
+        <h2 class="account-section-title">Telefonos alkalmazás és értesítések</h2>
+        <p class="account-section-desc">
+          Tedd ki az Útirány Online ikont a telefon kezdőképernyőjére, és kapj azonnali telefonos értesítést minden új bejegyzésről (nem meríti az akkumulátort).
+        </p>
+
+        <div class="pwa-cards">
+          <div class="pwa-card">
+            <div class="pwa-card-info">
+              <strong>1. Hozzáadás a kezdőképernyőhöz</strong>
+              <span>
+                ${
+                  isRunningAsInstalledApp()
+                    ? 'Az alkalmazás már telepítve van erre a készülékre.'
+                    : canTriggerInstallPrompt()
+                      ? 'Egyetlen koppintással felteheted a kezdőképernyőre, mint egy rendes alkalmazást.'
+                      : 'Android Chrome-ban koppints a jobb felső ⋮ menüre → „Hozzáadás a kezdőképernyőhöz” (iPhone Safari-ban: Megosztás → Főképernyőhöz adás).'
+                }
+              </span>
+            </div>
+            <div class="pwa-card-actions">
+              ${
+                isRunningAsInstalledApp()
+                  ? `<span class="status-badge badge-active">Telepítve</span>`
+                  : canTriggerInstallPrompt()
+                    ? `<button type="button" class="btn btn-primary" id="pwa-install-btn">Hozzáadás a kezdőképernyőhöz</button>`
+                    : `<span class="status-badge">Böngésző menüből telepíthető</span>`
+              }
+            </div>
+          </div>
+
+          <div class="pwa-card">
+            <div class="pwa-card-info">
+              <strong>2. Telefonos (push) értesítések</strong>
+              <span>
+                ${
+                  !pushLoaded
+                    ? 'Állapot ellenőrzése…'
+                    : !pushStatus.supported
+                      ? 'Ez a böngésző nem támogatja a push értesítéseket. Használd a Google Chrome böngészőt.'
+                      : !pushStatus.serverEnabled
+                        ? 'A telefonos értesítések még nincsenek aktiválva a szerveren.'
+                        : pushStatus.subscribed
+                          ? 'Bekapcsolva ezen a készüléken — minden új bejegyzésről kapsz értesítést.'
+                          : pushStatus.permission === 'denied'
+                            ? 'Az értesítések le vannak tiltva ebben a böngészőben. Engedélyezd a böngésző beállításaiban.'
+                            : 'Kapcsold be, hogy új bejegyzéskor azonnal felugorjon az értesítés a telefonodon.'
+                }
+              </span>
+            </div>
+            <div class="pwa-card-actions">
+              ${
+                pushLoaded && pushStatus.supported && pushStatus.serverEnabled
+                  ? pushStatus.subscribed
+                    ? `<button type="button" class="btn" id="push-test-btn" ${pushBusy ? 'disabled' : ''}>Teszt értesítés</button>
+                       <button type="button" class="btn btn-danger-outline" id="push-disable-btn" ${pushBusy ? 'disabled' : ''}>Kikapcsolás</button>`
+                    : `<button type="button" class="btn btn-primary" id="push-enable-btn" ${pushBusy ? 'disabled' : ''}>Értesítések bekapcsolása</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+      </section>
+
       ${
         !user.isSuperAdmin
           ? `<section class="danger-zone">
@@ -161,6 +256,70 @@ export function mountAccountView(
         }
         render();
       });
+    });
+
+    const installBtn = container.querySelector('#pwa-install-btn');
+    installBtn?.addEventListener('click', async () => {
+      errorMsg = null;
+      successMsg = null;
+      const outcome = await triggerInstallPrompt();
+      if (outcome === 'accepted') {
+        successMsg = 'Az Útirány Online ikon hozzáadva a kezdőképernyőhöz!';
+      }
+      render();
+    });
+
+    const enablePushBtn = container.querySelector('#push-enable-btn');
+    enablePushBtn?.addEventListener('click', async () => {
+      pushBusy = true;
+      errorMsg = null;
+      successMsg = null;
+      render();
+      try {
+        await enablePushNotifications();
+        pushStatus = await getPushStatus();
+        successMsg = 'Telefonos értesítések bekapcsolva! Nyomd meg a „Teszt értesítés” gombot a kipróbáláshoz.';
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : 'Nem sikerült bekapcsolni az értesítéseket.';
+      } finally {
+        pushBusy = false;
+        render();
+      }
+    });
+
+    const disablePushBtn = container.querySelector('#push-disable-btn');
+    disablePushBtn?.addEventListener('click', async () => {
+      pushBusy = true;
+      errorMsg = null;
+      successMsg = null;
+      render();
+      try {
+        await disablePushNotifications();
+        pushStatus = await getPushStatus();
+        successMsg = 'Telefonos értesítések kikapcsolva ezen a készüléken.';
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : 'Nem sikerült kikapcsolni az értesítéseket.';
+      } finally {
+        pushBusy = false;
+        render();
+      }
+    });
+
+    const testPushBtn = container.querySelector('#push-test-btn');
+    testPushBtn?.addEventListener('click', async () => {
+      pushBusy = true;
+      errorMsg = null;
+      successMsg = null;
+      render();
+      try {
+        await testPushNotification();
+        successMsg = 'Teszt értesítés elküldve! Pár másodpercen belül megjelenik a telefonodon.';
+      } catch (err) {
+        errorMsg = err instanceof Error ? err.message : 'Nem sikerült elküldeni a teszt értesítést.';
+      } finally {
+        pushBusy = false;
+        render();
+      }
     });
 
     const startDeleteBtn = container.querySelector('#start-delete-account-btn');
@@ -247,4 +406,5 @@ export function mountAccountView(
   };
 
   render();
+  void refreshPushStatus();
 }

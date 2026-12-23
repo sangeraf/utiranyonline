@@ -515,3 +515,33 @@ export function mediaUrl(ref: MediaRef, size: 'thumb' | 'full'): string {
   });
   return `${CONFIG.apiBaseUrl}/api/media/${encodeURIComponent(ref.id)}?${params.toString()}`;
 }
+
+export async function fetchPushConfig(): Promise<{ enabled: boolean; publicKey: string | null }> {
+  if (CONFIG.demoMode) {
+    return { enabled: false, publicKey: null };
+  }
+  return apiFetch<{ enabled: boolean; publicKey: string | null }>('/api/push/config');
+}
+
+export async function savePushSubscription(subscription: PushSubscriptionJSON): Promise<void> {
+  if (CONFIG.demoMode) return;
+  await apiFetch<{ ok: boolean }>('/api/push/subscribe', {
+    method: 'POST',
+    body: JSON.stringify(subscription),
+  });
+}
+
+export async function removePushSubscription(endpoint: string): Promise<void> {
+  if (CONFIG.demoMode) return;
+  await apiFetch<{ ok: boolean }>('/api/push/unsubscribe', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint }),
+  });
+}
+
+export async function sendTestPushNotification(): Promise<{ sent: number }> {
+  if (CONFIG.demoMode) return { sent: 1 };
+  return apiFetch<{ ok: boolean; sent: number }>('/api/push/test', {
+    method: 'POST',
+  });
+}

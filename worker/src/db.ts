@@ -62,6 +62,7 @@ interface ViewJoinRow {
 let userColumnsReady = false;
 let replyColumnReady = false;
 let notificationsTableReady = false;
+let pushTableReady = false;
 
 async function ensureUserColumns(db: D1Database): Promise<void> {
   if (userColumnsReady) return;
@@ -985,4 +986,127 @@ export async function getDaySocial(
     currentUser.isAdmin ? getDayNotification(db, dayId) : Promise.resolve(undefined),
   ]);
   return { likes, comments, views, ...(currentUser.isAdmin ? { notification } : {}) };
+}
+
+async function ensurePushTable(db: D1Database): Promise<void> {
+  if (pushTableReady) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      )`
+    )
+    .run();
+  await db
+    .prepare(
+      'CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions(user_id)'
+    )
+    .run();
+  pushTableReady = true;
+}
+
+export interface StoredPushSubscription {
+  id: number;
+  userId: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+export async function upsertPushSubscription(
+  db: D1Database,
+  userId: number,
+  endpoint: string,
+  p256dh: string,
+  auth: string,
+  userAgent: string | null
+): Promise<void> {
+  await ensurePushTable(db);
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET
+         user_id = excluded.user_id,
+         p256dh = excluded.p256dh,
+         auth = excluded.auth,
+         user_agent = excluded.user_agent,
+         updated_at = excluded.updated_at`
+    )
+    .bind(userId, endpoint, p256dh, auth, userAgent, now, now)
+    .run();
+}
+
+export async function deletePushSubscription(
+  db: D1Database,
+  userId: number,
+  endpoint: string
+): Promise<void> {
+  await ensurePushTable(db);
+  await db
+    .prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?')
+    .bind(userId, endpoint)
+    .run();
+}
+
+export async function deletePushSubscriptionsByEndpoints(
+  db: D1Database,
+  endpoints: string[]
+): Promise<void> {
+  if (endpoints.length === 0) return;
+  await ensurePushTable(db);
+  for (const endpoint of endpoints) {
+    await db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').bind(endpoint).run();
+  }
+}
+
+export async function getUserPushSubscriptions(
+  db: D1Database,
+  userId: number
+): Promise<StoredPushSubscription[]> {
+  await ensurePushTable(db);
+  const res = await db
+    .prepare(
+      'SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ? ORDER BY updated_at DESC'
+    )
+    .bind(userId)
+    .all<{ id: number; user_id: number; endpoint: string; p256dh: string; auth: string }>();
+  return (res.results || []).map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    endpoint: r.endpoint,
+    p256dh: r.p256dh,
+    auth: r.auth,
+  }));
+}
+
+export async function getAllAllowedPushSubscriptions(
+  db: D1Database
+): Promise<StoredPushSubscription[]> {
+  await ensurePushTable(db);
+  await ensureUserColumns(db);
+  const res = await db
+    .prepare(
+      `SELECT p.id, p.user_id, p.endpoint, p.p256dh, p.auth
+       FROM push_subscriptions p
+       JOIN users u ON u.id = p.user_id
+       WHERE u.is_allowed = 1`
+    )
+    .all<{ id: number; user_id: number; endpoint: string; p256dh: string; auth: string }>();
+  return (res.results || []).map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    endpoint: r.endpoint,
+    p256dh: r.p256dh,
+    auth: r.auth,
+  }));
 }

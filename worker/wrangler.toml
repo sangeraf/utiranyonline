@@ -23,3 +23,5 @@ database_id = "c4ac15d3-faf6-47d6-9a15-3b36e08ec5ea"
 # - EMAIL_WEBHOOK_URL           : Google Apps Script Web App URL (for Gmail notifications)
 # - EMAIL_WEBHOOK_SECRET        : Shared secret token checked by the Google Apps Script
 # - ADDON_API_SECRET            : Shared secret token for the Google Drive Workspace Add-on
+# - VAPID_PUBLIC_KEY            : Base64URL uncompressed P-256 public key for Web Push
+# - VAPID_PRIVATE_KEY           : Base64URL P-256 private key for Web Push

@@ -6,6 +6,8 @@ export interface Env {
   EMAIL_WEBHOOK_URL?: string;
   EMAIL_WEBHOOK_SECRET?: string;
   ADDON_API_SECRET?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
   SITE_URL?: string;
   ALLOWED_ORIGIN: string;
   ADMIN_EMAILS?: string;
