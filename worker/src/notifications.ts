@@ -10,7 +10,7 @@ function escapeHtml(text: string): string {
 }
 
 export function getSiteBaseUrl(env: Pick<Env, 'SITE_URL'>): string {
-  const raw = (env.SITE_URL || 'https://sangeraf.github.io/utiranyonline/').trim();
+  const raw = (env.SITE_URL || 'https://utiranyonline.hu/').trim();
   return raw.endsWith('/') ? raw : `${raw}/`;
 }
 
@@ -134,7 +134,7 @@ export async function postToFacebookPage(
   }
 }
 
-const DEFAULT_ACCOUNT_URL = 'https://sangeraf.github.io/utiranyonline/#/fiokom';
+const DEFAULT_ACCOUNT_URL = 'https://utiranyonline.hu/#/fiokom';
 
 function emailWatermarkText(accountUrl: string): string {
   return `\n\n---\nEz egy automatikus email. Értesítések kezelése: ${accountUrl}`;

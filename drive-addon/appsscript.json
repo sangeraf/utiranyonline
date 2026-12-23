@@ -12,7 +12,7 @@
   "addOns": {
     "common": {
       "name": "Útirány Online",
-      "logoUrl": "https://sangeraf.github.io/utiranyonline/favicon.jpg",
+      "logoUrl": "https://utiranyonline.hu/favicon.jpg",
       "layoutProperties": {
         "primaryColor": "#2d5a4c",
         "secondaryColor": "#c97a40"

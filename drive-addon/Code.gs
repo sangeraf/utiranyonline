@@ -6,7 +6,7 @@
  */
 const DEFAULT_CONFIG = {
   DRIVE_ROOT_FOLDER_ID: '15-708ozT45xAoa5y4eCjsH4wJqIxbYhs',
-  SITE_URL: 'https://sangeraf.github.io/utiranyonline',
+  SITE_URL: 'https://utiranyonline.hu',
   API_BASE_URL: 'https://utiranyonline-api.<your-subdomain>.workers.dev',
   ADDON_API_SECRET: '',
 };
