@@ -149,6 +149,9 @@ export interface MediaRef {
 export interface TripSummary {
   id: string;
   title: string;
+  date?: string | null;
+  passengers?: string | null;
+  isPastTrip?: boolean;
   dayCount: number;
   cover: MediaRef | null;
   seen?: boolean;
@@ -186,6 +189,7 @@ export interface DayDetail {
   id: string;
   tripId: string;
   tripTitle: string;
+  tripIsPast?: boolean;
   folderName: string;
   title: string;
   date: string | null;

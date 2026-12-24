@@ -312,6 +312,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
+  flex: 1;
 }
 
 .card-title {
@@ -322,6 +323,13 @@ button {
   line-height: 1.25;
 }
 
+.card-submeta,
+.card-passengers {
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+
 .card-meta {
   font-size: 0.85rem;
   color: var(--ink-muted);
@@ -329,34 +337,89 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  margin-top: auto;
+  padding-top: 0.25rem;
 }
 
-.card-seen {
-  background: #f0eee9;
-  border-color: #d8d3c9;
+.card-seen,
+.card-past {
+  border-color: #d4cfc5;
   box-shadow: none;
 }
 
-.card-seen .card-media img {
-  filter: grayscale(65%) opacity(0.75);
+.card-seen .card-body,
+.card-past .card-body {
+  background: #e6e3dc;
 }
 
-.card-seen:hover .card-media img {
-  filter: grayscale(25%) opacity(0.92);
+.card-seen .card-title,
+.card-past .card-title {
+  color: #5c5952;
 }
 
-.card-seen .card-title {
-  color: var(--ink-muted);
+.card-unseen {
+  border: 2px solid var(--accent);
+  box-shadow: 0 6px 20px rgba(45, 90, 67, 0.12);
+}
+
+.card-unseen .card-body {
+  background: #e5f3eb;
+}
+
+.card-unseen .card-title {
+  color: #1b3d2b;
 }
 
 .seen-pill {
   font-size: 0.72rem;
   font-weight: 600;
-  color: #6d6960;
-  background: #e2ded6;
+  color: #635f57;
+  background: #d8d4cb;
   padding: 0.12rem 0.5rem;
   border-radius: 999px;
   flex-shrink: 0;
+}
+
+.unseen-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--accent);
+  padding: 0.12rem 0.55rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.trip-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.45rem;
+}
+
+.trip-passengers-line {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--ink-muted);
+}
+
+.trip-past-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #635f57;
+  background: #e6e3dc;
+  border: 1px solid #d4cfc5;
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+}
+
+.publish-box-past {
+  background: #f0eee9;
+  border-color: #d8d3c9;
+  color: var(--ink-muted);
 }
 
 .my-comments-list {

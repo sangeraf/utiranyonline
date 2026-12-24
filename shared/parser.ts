@@ -5,6 +5,14 @@ export interface ParsedDayPost {
   html: string;
 }
 
+export interface ParsedTripMeta {
+  title: string | null;
+  date: string | null;
+  passengers: string | null;
+  cover: string | null;
+  isPastTrip: boolean;
+}
+
 function escapeHtml(input: string): string {
   return input
     .replace(/&/g, '&amp;')
@@ -228,5 +236,83 @@ export function parseDayText(input: string): ParsedDayPost {
     date,
     cover,
     html: htmlParts.join('\n'),
+  };
+}
+
+const TRIP_TITLE_RE = /^(?:name|név|nev|title|cím|cim)\s*:\s*(.*)$/i;
+const TRIP_DATE_RE = /^(?:date|dátum|datum|időpont|idopont)\s*:\s*(.*)$/i;
+const TRIP_PASSENGERS_RE = /^(?:passengers|travelers|utasok|utazók|utazok|résztvevők|resztvevok)\s*:\s*(.*)$/i;
+const TRIP_COVER_RE = /^(?:cover|borító|borito|borítókép|boritokep)\s*:\s*(.*)$/i;
+const TRIP_PAST_KV_RE = /^(?:múltbeli\s+utazás|multbeli\s+utazas|múltbeli|multbeli|past\s+trip|past)\s*:\s*(.*)$/i;
+const TRIP_PAST_FLAG_RE = /^(?:múltbeli\s+utazás|multbeli\s+utazas|past\s+trip)$/i;
+const FALSY_BOOL_RE = /^(?:nem|no|false|0|hamis)$/i;
+
+export function parseTripText(input: string): ParsedTripMeta {
+  const normalized = input.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+
+  let title: string | null = null;
+  let date: string | null = null;
+  let passengers: string | null = null;
+  let cover: string | null = null;
+  let isPastTrip = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith('# ') && title === null) {
+      const heading = trimmed.slice(2).trim();
+      if (heading) title = heading;
+      continue;
+    }
+
+    const titleMatch = trimmed.match(TRIP_TITLE_RE);
+    if (titleMatch) {
+      const val = titleMatch[1].trim();
+      if (val) title = val;
+      continue;
+    }
+
+    const dateMatch = trimmed.match(TRIP_DATE_RE);
+    if (dateMatch) {
+      const val = dateMatch[1].trim();
+      if (val) date = val;
+      continue;
+    }
+
+    const passengersMatch = trimmed.match(TRIP_PASSENGERS_RE);
+    if (passengersMatch) {
+      const val = passengersMatch[1].trim();
+      if (val) passengers = val;
+      continue;
+    }
+
+    const coverMatch = trimmed.match(TRIP_COVER_RE);
+    if (coverMatch) {
+      const val = coverMatch[1].trim();
+      if (val) cover = val;
+      continue;
+    }
+
+    const pastKvMatch = trimmed.match(TRIP_PAST_KV_RE);
+    if (pastKvMatch) {
+      const val = pastKvMatch[1].trim();
+      isPastTrip = val === '' ? true : !FALSY_BOOL_RE.test(val);
+      continue;
+    }
+
+    if (TRIP_PAST_FLAG_RE.test(trimmed)) {
+      isPastTrip = true;
+      continue;
+    }
+  }
+
+  return {
+    title,
+    date,
+    passengers,
+    cover,
+    isPastTrip,
   };
 }

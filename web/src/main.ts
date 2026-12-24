@@ -260,16 +260,41 @@ function renderTripsView(trips: TripSummary[]): void {
               const coverHtml = trip.cover
                 ? `<img src="${escapeHtml(mediaUrl(trip.cover, 'thumb'))}" alt="${escapeHtml(trip.title)}" loading="lazy" />`
                 : `<div class="card-placeholder">${escapeHtml(trip.title.charAt(0).toUpperCase())}</div>`;
-              const dayText = `${trip.dayCount} nap`;
+              const postText = `${trip.dayCount} poszt`;
+              const isPast = Boolean(trip.isPastTrip);
               const isSeen = Boolean(!currentUser?.isAdmin && trip.seen);
+              const isUnseen = Boolean(!currentUser?.isAdmin && !trip.seen && !isPast && trip.dayCount > 0);
+              const cardStateClass = isPast
+                ? 'card-past'
+                : isSeen
+                  ? 'card-seen'
+                  : isUnseen
+                    ? 'card-unseen'
+                    : '';
+              const statusPill = isPast
+                ? `<span class="seen-pill">Múltbeli</span>`
+                : isSeen
+                  ? `<span class="seen-pill">Láttad</span>`
+                  : isUnseen
+                    ? `<span class="unseen-pill">Új</span>`
+                    : '';
+              const detailLines = [
+                trip.date ? `<div class="card-submeta">${escapeHtml(trip.date)}</div>` : '',
+                trip.passengers
+                  ? `<div class="card-passengers">Utasok: ${escapeHtml(trip.passengers)}</div>`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join('');
               return `
-                <a class="card ${isSeen ? 'card-seen' : ''}" href="#/utazas/${encodeURIComponent(trip.id)}">
+                <a class="card ${cardStateClass}" href="#/utazas/${encodeURIComponent(trip.id)}">
                   <div class="card-media">${coverHtml}</div>
                   <div class="card-body">
                     <h2 class="card-title">${escapeHtml(trip.title)}</h2>
+                    ${detailLines}
                     <div class="card-meta">
-                      <span>${escapeHtml(dayText)}</span>
-                      ${isSeen ? `<span class="seen-pill">Láttad</span>` : ''}
+                      <span>${escapeHtml(postText)}</span>
+                      ${statusPill}
                     </div>
                   </div>
                 </a>
@@ -315,14 +340,21 @@ function renderTripView(trip: TripDetail): void {
                 : `<div class="card-placeholder">${escapeHtml(day.title.charAt(0).toUpperCase())}</div>`;
               const metaParts = [day.date, `${day.photoCount} fotó`].filter(Boolean);
               const isSeen = Boolean(!currentUser?.isAdmin && day.seen);
+              const isUnseen = Boolean(!currentUser?.isAdmin && !day.seen);
+              const cardStateClass = isSeen ? 'card-seen' : isUnseen ? 'card-unseen' : '';
+              const statusPill = isSeen
+                ? `<span class="seen-pill">Láttad</span>`
+                : isUnseen
+                  ? `<span class="unseen-pill">Új</span>`
+                  : '';
               return `
-                <a class="card ${isSeen ? 'card-seen' : ''}" href="#/utazas/${encodeURIComponent(trip.id)}/nap/${encodeURIComponent(day.id)}">
+                <a class="card ${cardStateClass}" href="#/utazas/${encodeURIComponent(trip.id)}/nap/${encodeURIComponent(day.id)}">
                   <div class="card-media">${coverHtml}</div>
                   <div class="card-body">
                     <h2 class="card-title">${escapeHtml(day.title)}</h2>
                     <div class="card-meta">
                       <span>${escapeHtml(metaParts.join(' • '))}</span>
-                      ${isSeen ? `<span class="seen-pill">Láttad</span>` : ''}
+                      ${statusPill}
                     </div>
                   </div>
                 </a>
@@ -331,13 +363,24 @@ function renderTripView(trip: TripDetail): void {
             .join('')}
         </div>`;
 
+  const subtitleParts = [trip.date, `${trip.days.length} poszt`].filter(Boolean);
+  const tripMetaHtml = [
+    trip.passengers
+      ? `<p class="trip-passengers-line"><strong>Utasok:</strong> ${escapeHtml(trip.passengers)}</p>`
+      : '',
+    trip.isPastTrip ? `<span class="trip-past-badge">Múltbeli utazás</span>` : '',
+  ]
+    .filter(Boolean)
+    .join('');
+
   const container = renderShell(`
     <a class="back-link" href="#/">&larr; Összes utazás</a>
     ${heroHtml}
     <div class="page-toolbar">
       <div>
         <h1 class="page-title">${escapeHtml(trip.title)}</h1>
-        <p class="page-subtitle">${trip.days.length} nap</p>
+        <p class="page-subtitle">${escapeHtml(subtitleParts.join(' • '))}</p>
+        ${tripMetaHtml ? `<div class="trip-meta-row">${tripMetaHtml}</div>` : ''}
       </div>
       <button type="button" class="btn" id="reverse-days-btn">&#8645; ${escapeHtml(orderLabel)}</button>
     </div>
@@ -553,7 +596,8 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
       day.id,
       day.tripId,
       Boolean(currentUser?.isAdmin),
-      highlightCommentId
+      highlightCommentId,
+      Boolean(day.tripIsPast)
     );
   }
 }

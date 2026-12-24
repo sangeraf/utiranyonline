@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractYouTubeVideoId, parseDayText } from '../../shared/parser.ts';
+import { extractYouTubeVideoId, parseDayText, parseTripText } from '../../shared/parser.ts';
 import { parseAllowedEmails, signJwt, verifyJwt } from '../src/auth.ts';
 import { isAdminEmail, MAX_COMMENT_LENGTH, normalizeEmail, validateCommentBody } from '../src/db.ts';
 import {
@@ -462,4 +462,39 @@ img: solo.png
   );
   assert.ok(parsed.html.includes('<p>Első bekezdés.</p>'));
   assert.ok(parsed.html.includes('<p>Második bekezdés.</p>'));
+});
+
+test('parseTripText parses Hungarian & English trip metadata and múltbeli utazás flag', () => {
+  const pastTrip = parseTripText(`
+Név: Toszkánai körút
+Dátum: 2024. július 10–18.
+Utasok: Anya, Apa, Gergő, Anna
+Borító: 03_nap/IMG_2045.jpg
+Múltbeli utazás: igen
+`);
+  assert.equal(pastTrip.title, 'Toszkánai körút');
+  assert.equal(pastTrip.date, '2024. július 10–18.');
+  assert.equal(pastTrip.passengers, 'Anya, Apa, Gergő, Anna');
+  assert.equal(pastTrip.cover, '03_nap/IMG_2045.jpg');
+  assert.equal(pastTrip.isPastTrip, true);
+
+  const standaloneFlag = parseTripText(`
+# Római kirándulás
+date: 2026-07-12
+passengers: Gergő, Anna
+cover: colosseum.jpg
+múltbeli utazás
+`);
+  assert.equal(standaloneFlag.title, 'Római kirándulás');
+  assert.equal(standaloneFlag.date, '2026-07-12');
+  assert.equal(standaloneFlag.passengers, 'Gergő, Anna');
+  assert.equal(standaloneFlag.cover, 'colosseum.jpg');
+  assert.equal(standaloneFlag.isPastTrip, true);
+
+  const activeTrip = parseTripText(`
+Cím: Norvégia 2026
+Múltbeli utazás: nem
+`);
+  assert.equal(activeTrip.title, 'Norvégia 2026');
+  assert.equal(activeTrip.isPastTrip, false);
 });

@@ -52,7 +52,8 @@ export async function mountDaySocial(
   dayId: string,
   tripId: string,
   isAdmin: boolean,
-  highlightCommentId?: number
+  highlightCommentId?: number,
+  tripIsPast = false
 ): Promise<void> {
   container.innerHTML = `<div class="social-loading">Interakciók betöltése...</div>`;
 
@@ -117,17 +118,26 @@ export async function mountDaySocial(
             ${publishStatusMsg ? `<div class="publish-status-note">${escapeHtml(publishStatusMsg)}</div>` : ''}
           </div>
         `
-        : `
-          <div class="publish-box">
-            <div class="publish-box-info">
-              <strong>Bejegyzés közzététele</strong>
-              <span>Facebook-oldal poszt + e-mail értesítés a feliratkozott felhasználóknak.</span>
+        : tripIsPast
+          ? `
+            <div class="publish-box publish-box-past">
+              <div class="publish-box-info">
+                <strong>Múltbeli utazás</strong>
+                <span>Múltbeli utazás bejegyzéseiről nem küldhető értesítés.</span>
+              </div>
             </div>
-            <button type="button" class="btn btn-primary" id="publish-day-btn">
-              Közzététel és értesítés küldése
-            </button>
-          </div>
-        `
+          `
+          : `
+            <div class="publish-box">
+              <div class="publish-box-info">
+                <strong>Bejegyzés közzététele</strong>
+                <span>Facebook-oldal poszt + e-mail értesítés a feliratkozott felhasználóknak.</span>
+              </div>
+              <button type="button" class="btn btn-primary" id="publish-day-btn">
+                Közzététel és értesítés küldése
+              </button>
+            </div>
+          `
       : '';
 
     const viewsHtml =
