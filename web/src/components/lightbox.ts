@@ -1,4 +1,5 @@
 import { mediaUrl } from '../api';
+import { getCachedFullImageUrlSync, resolveFullImageUrl } from '../mediaCache';
 import type { PhotoItem } from '../types';
 
 export class Lightbox {
@@ -6,6 +7,7 @@ export class Lightbox {
   private photos: PhotoItem[] = [];
   private index = 0;
   private touchStartX: number | null = null;
+  private viewToken = 0;
 
   open(photos: PhotoItem[], startIndex: number): void {
     this.photos = photos;
@@ -118,13 +120,14 @@ export class Lightbox {
     const prevBtn = this.overlay.querySelector('.lightbox-prev') as HTMLButtonElement;
     const nextBtn = this.overlay.querySelector('.lightbox-next') as HTMLButtonElement;
 
-    const fullSrc = mediaUrl({ id: photo.id, v: photo.v }, 'full');
+    const token = ++this.viewToken;
+    const thumbSrc = mediaUrl({ id: photo.id, v: photo.v }, 'thumb');
     if (photo.type === 'video') {
       img.style.display = 'none';
       img.removeAttribute('src');
       video.style.display = 'block';
-      video.poster = mediaUrl({ id: photo.id, v: photo.v }, 'thumb');
-      video.src = fullSrc;
+      video.poster = thumbSrc;
+      video.src = mediaUrl({ id: photo.id, v: photo.v }, 'full');
       video.load();
     } else {
       video.pause();
@@ -133,8 +136,21 @@ export class Lightbox {
       video.removeAttribute('poster');
       video.load();
       img.style.display = 'block';
-      img.src = fullSrc;
       img.alt = photo.caption || photo.name;
+
+      const cachedSync = getCachedFullImageUrlSync({ id: photo.id, v: photo.v });
+      if (cachedSync) {
+        img.src = cachedSync;
+      } else {
+        // Show already-loaded thumbnail immediately while full resolution loads from cache/network
+        img.src = thumbSrc;
+        void resolveFullImageUrl({ id: photo.id, v: photo.v }).then((resolvedUrl) => {
+          if (!this.overlay || this.viewToken !== token) return;
+          if (img.src !== resolvedUrl) {
+            img.src = resolvedUrl;
+          }
+        });
+      }
     }
 
     caption.textContent = photo.caption || '';

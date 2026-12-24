@@ -16,6 +16,7 @@ import { mountAdminUsersView } from './components/adminUsersView';
 import { mountAuthView } from './components/authView';
 import { mountMyCommentsView } from './components/myCommentsView';
 import { mountDaySocial } from './components/socialSection';
+import { cancelFullImagePreload, schedulePostFullImagePreload } from './mediaCache';
 import { initPwa } from './push';
 import type { AccessRequestInfo, DayDetail, TripDetail, TripSummary, UserInfo } from './types';
 
@@ -369,7 +370,7 @@ function renderPhotoCardHtml(photo: DayDetail['photos'][number], lightboxIdx: nu
         <img
           src="${escapeHtml(mediaUrl({ id: photo.id, v: photo.v }, 'thumb'))}"
           alt="${escapeHtml(photo.caption || photo.name)}"
-          loading="lazy"
+          decoding="async"
         />
         ${
           isVideo
@@ -516,6 +517,7 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
     </article>
   `);
 
+  const thumbImgs: HTMLImageElement[] = [];
   container.querySelectorAll<HTMLElement>('.photo-card').forEach((card) => {
     card.addEventListener('click', () => {
       const idx = Number(card.dataset.photoIdx || 0);
@@ -523,6 +525,7 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
     });
     const thumbImg = card.querySelector('img');
     if (thumbImg) {
+      thumbImgs.push(thumbImg);
       const syncOrientation = () => {
         if (thumbImg.naturalWidth > 0 && thumbImg.naturalHeight > 0) {
           card.classList.toggle('is-portrait', thumbImg.naturalHeight > thumbImg.naturalWidth);
@@ -541,6 +544,8 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
     }
   });
 
+  schedulePostFullImagePreload(lightboxPhotos, thumbImgs);
+
   const socialRoot = container.querySelector('#day-social-root') as HTMLElement | null;
   if (socialRoot) {
     void mountDaySocial(
@@ -554,6 +559,8 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
 }
 
 async function renderCurrentRoute(forceRefresh: boolean): Promise<void> {
+  cancelFullImagePreload();
+
   if (!currentUser) {
     renderLogin();
     return;
