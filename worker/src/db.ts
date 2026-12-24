@@ -1734,3 +1734,215 @@ export async function resetPasswordWithToken(
       .bind(row.user_id),
   ]);
 }
+
+let driveMetaCacheTablesReady = false;
+
+async function ensureDriveMetaCacheTables(db: D1Database): Promise<void> {
+  if (driveMetaCacheTablesReady) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS drive_trip_meta_cache (
+        trip_id TEXT PRIMARY KEY,
+        meta_file_id TEXT NOT NULL,
+        meta_modified_time TEXT NOT NULL,
+        title TEXT,
+        date TEXT,
+        passengers TEXT,
+        cover_name TEXT,
+        is_past_trip INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      )`
+    )
+    .run();
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS drive_day_meta_cache (
+        day_id TEXT PRIMARY KEY,
+        txt_file_id TEXT NOT NULL,
+        txt_modified_time TEXT NOT NULL,
+        title TEXT,
+        date TEXT,
+        cover_name TEXT,
+        updated_at TEXT NOT NULL
+      )`
+    )
+    .run();
+  driveMetaCacheTablesReady = true;
+}
+
+export interface CachedTripMetaRow {
+  tripId: string;
+  metaFileId: string;
+  metaModifiedTime: string;
+  title: string | null;
+  date: string | null;
+  passengers: string | null;
+  coverName: string | null;
+  isPastTrip: boolean;
+}
+
+export async function getCachedTripMetaMap(
+  db: D1Database
+): Promise<Map<string, CachedTripMetaRow>> {
+  await ensureDriveMetaCacheTables(db);
+  const res = await db
+    .prepare(
+      `SELECT trip_id, meta_file_id, meta_modified_time, title, date, passengers, cover_name, is_past_trip
+       FROM drive_trip_meta_cache`
+    )
+    .all<{
+      trip_id: string;
+      meta_file_id: string;
+      meta_modified_time: string;
+      title: string | null;
+      date: string | null;
+      passengers: string | null;
+      cover_name: string | null;
+      is_past_trip: number;
+    }>();
+
+  const map = new Map<string, CachedTripMetaRow>();
+  for (const r of res.results || []) {
+    map.set(r.trip_id, {
+      tripId: r.trip_id,
+      metaFileId: r.meta_file_id,
+      metaModifiedTime: r.meta_modified_time,
+      title: r.title,
+      date: r.date,
+      passengers: r.passengers,
+      coverName: r.cover_name,
+      isPastTrip: Boolean(r.is_past_trip),
+    });
+  }
+  return map;
+}
+
+export async function upsertCachedTripMeta(
+  db: D1Database,
+  rows: CachedTripMetaRow[]
+): Promise<void> {
+  if (rows.length === 0) return;
+  await ensureDriveMetaCacheTables(db);
+  const now = new Date().toISOString();
+  const stmt = db.prepare(
+    `INSERT INTO drive_trip_meta_cache
+       (trip_id, meta_file_id, meta_modified_time, title, date, passengers, cover_name, is_past_trip, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(trip_id) DO UPDATE SET
+       meta_file_id = excluded.meta_file_id,
+       meta_modified_time = excluded.meta_modified_time,
+       title = excluded.title,
+       date = excluded.date,
+       passengers = excluded.passengers,
+       cover_name = excluded.cover_name,
+       is_past_trip = excluded.is_past_trip,
+       updated_at = excluded.updated_at`
+  );
+  await db.batch(
+    rows.map((r) =>
+      stmt.bind(
+        r.tripId,
+        r.metaFileId,
+        r.metaModifiedTime,
+        r.title,
+        r.date,
+        r.passengers,
+        r.coverName,
+        r.isPastTrip ? 1 : 0,
+        now
+      )
+    )
+  );
+}
+
+export interface CachedDayMetaRow {
+  dayId: string;
+  txtFileId: string;
+  txtModifiedTime: string;
+  title: string | null;
+  date: string | null;
+  coverName: string | null;
+}
+
+export async function getCachedDayMetaMap(
+  db: D1Database,
+  dayIds?: string[]
+): Promise<Map<string, CachedDayMetaRow>> {
+  await ensureDriveMetaCacheTables(db);
+  const map = new Map<string, CachedDayMetaRow>();
+
+  if (dayIds && dayIds.length === 0) return map;
+
+  const loadRows = async (subset?: string[]) => {
+    const query = subset
+      ? db
+          .prepare(
+            `SELECT day_id, txt_file_id, txt_modified_time, title, date, cover_name
+             FROM drive_day_meta_cache
+             WHERE day_id IN (${subset.map(() => '?').join(', ')})`
+          )
+          .bind(...subset)
+      : db.prepare(
+          `SELECT day_id, txt_file_id, txt_modified_time, title, date, cover_name
+           FROM drive_day_meta_cache`
+        );
+
+    const res = await query.all<{
+      day_id: string;
+      txt_file_id: string;
+      txt_modified_time: string;
+      title: string | null;
+      date: string | null;
+      cover_name: string | null;
+    }>();
+
+    for (const r of res.results || []) {
+      map.set(r.day_id, {
+        dayId: r.day_id,
+        txtFileId: r.txt_file_id,
+        txtModifiedTime: r.txt_modified_time,
+        title: r.title,
+        date: r.date,
+        coverName: r.cover_name,
+      });
+    }
+  };
+
+  if (!dayIds) {
+    await loadRows();
+  } else {
+    const unique = Array.from(new Set(dayIds));
+    const CHUNK = 80;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      await loadRows(unique.slice(i, i + CHUNK));
+    }
+  }
+
+  return map;
+}
+
+export async function upsertCachedDayMeta(
+  db: D1Database,
+  rows: CachedDayMetaRow[]
+): Promise<void> {
+  if (rows.length === 0) return;
+  await ensureDriveMetaCacheTables(db);
+  const now = new Date().toISOString();
+  const stmt = db.prepare(
+    `INSERT INTO drive_day_meta_cache
+       (day_id, txt_file_id, txt_modified_time, title, date, cover_name, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(day_id) DO UPDATE SET
+       txt_file_id = excluded.txt_file_id,
+       txt_modified_time = excluded.txt_modified_time,
+       title = excluded.title,
+       date = excluded.date,
+       cover_name = excluded.cover_name,
+       updated_at = excluded.updated_at`
+  );
+  await db.batch(
+    rows.map((r) =>
+      stmt.bind(r.dayId, r.txtFileId, r.txtModifiedTime, r.title, r.date, r.coverName, now)
+    )
+  );
+}

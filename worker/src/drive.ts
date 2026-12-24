@@ -202,6 +202,50 @@ export class DriveClient {
     return result;
   }
 
+  /**
+   * Look up non-folder files by exact filename across Google Drive (case-insensitive in Drive v3)
+   * using batched `name = '...'` queries, avoiding listing thousands of photos when resolving trip covers.
+   */
+  async findFilesByNames(names: string[]): Promise<DriveFile[]> {
+    const uniqueNames = Array.from(
+      new Set(names.map((n) => n.trim()).filter(Boolean))
+    );
+    if (uniqueNames.length === 0) return [];
+
+    const fields =
+      'nextPageToken,files(id,name,mimeType,parents,modifiedTime,md5Checksum)';
+    const all: DriveFile[] = [];
+    const CHUNK_SIZE = 25;
+
+    for (let i = 0; i < uniqueNames.length; i += CHUNK_SIZE) {
+      const chunk = uniqueNames.slice(i, i + CHUNK_SIZE);
+      const nameClause = chunk
+        .map((n) => `name = '${n.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`)
+        .join(' or ');
+      const q = `(${nameClause}) and trashed = false and mimeType != '${FOLDER_MIME}'`;
+
+      let pageToken: string | undefined;
+      do {
+        const params = new URLSearchParams({
+          q,
+          fields,
+          pageSize: '1000',
+          supportsAllDrives: 'true',
+          includeItemsFromAllDrives: 'true',
+        });
+        if (pageToken) params.set('pageToken', pageToken);
+
+        const data = await this.fetchJson<{ files?: DriveFile[]; nextPageToken?: string }>(
+          `${DRIVE_API}/files?${params.toString()}`
+        );
+        if (data.files) all.push(...data.files);
+        pageToken = data.nextPageToken;
+      } while (pageToken);
+    }
+
+    return all;
+  }
+
   async getFileMeta(fileId: string): Promise<DriveFile> {
     const params = new URLSearchParams({
       fields: 'id,name,mimeType,description,modifiedTime,md5Checksum,thumbnailLink,parents',

@@ -22,6 +22,8 @@ import {
   getAllAdminEmails,
   getAllAllowedPushSubscriptions,
   getAuthorizedUser,
+  getCachedDayMetaMap,
+  getCachedTripMetaMap,
   getCommentReplyRecipient,
   getDayNotification,
   getDaySocial,
@@ -43,9 +45,13 @@ import {
   updateUserNotificationPrefs,
   updateUserPassword,
   updateUserProfile,
+  upsertCachedDayMeta,
+  upsertCachedTripMeta,
   upsertPushSubscription,
   verifyUserGoogleIdentity,
   verifyUserPasswordById,
+  type CachedDayMetaRow,
+  type CachedTripMetaRow,
 } from './db';
 import {
   buildAccountUrl,
@@ -299,6 +305,8 @@ async function buildDaySummary(drive: DriveClient, dayFolder: DriveFile): Promis
   };
 }
 
+const MAX_FRESH_META_FETCHES = 25;
+
 const EMPTY_TRIP_META: ParsedTripMeta = {
   title: null,
   date: null,
@@ -307,26 +315,69 @@ const EMPTY_TRIP_META: ParsedTripMeta = {
   isPastTrip: false,
 };
 
-async function readTripMeta(drive: DriveClient, tripChildren: DriveFile[]): Promise<ParsedTripMeta> {
+function tripMetaFromCacheRow(row: CachedTripMetaRow): ParsedTripMeta {
+  return {
+    title: row.title,
+    date: row.date,
+    passengers: row.passengers,
+    cover: row.coverName,
+    isPastTrip: row.isPastTrip,
+  };
+}
+
+async function readTripMetaCached(
+  drive: DriveClient,
+  db: D1Database,
+  tripId: string,
+  tripChildren: DriveFile[],
+  cachedMap?: Map<string, CachedTripMetaRow>
+): Promise<ParsedTripMeta> {
   const txtFile = tripChildren.find((f) => !isFolder(f) && isTextPostFile(f));
   if (!txtFile) return EMPTY_TRIP_META;
+
+  const modTime = txtFile.modifiedTime || txtFile.md5Checksum || '1';
+  const existing = cachedMap?.get(tripId);
+  if (existing && existing.metaFileId === txtFile.id && existing.metaModifiedTime === modTime) {
+    return tripMetaFromCacheRow(existing);
+  }
+
   try {
     const raw = await drive.getFileText(txtFile);
-    return parseTripText(raw);
+    const parsed = parseTripText(raw);
+    await upsertCachedTripMeta(db, [
+      {
+        tripId,
+        metaFileId: txtFile.id,
+        metaModifiedTime: modTime,
+        title: parsed.title,
+        date: parsed.date,
+        passengers: parsed.passengers,
+        coverName: parsed.cover,
+        isPastTrip: parsed.isPastTrip,
+      },
+    ]);
+    return parsed;
   } catch {
-    return EMPTY_TRIP_META;
+    return existing ? tripMetaFromCacheRow(existing) : EMPTY_TRIP_META;
   }
 }
 
-function resolveTripCoverByName(
+function parseCoverTarget(coverName: string): { normalized: string; basename: string } | null {
+  const normalized = coverName.trim().replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  if (!normalized) return null;
+  const basename = normalized.includes('/') ? normalized.split('/').pop() || normalized : normalized;
+  return { normalized, basename };
+}
+
+function matchCoverInFiles(
   coverName: string,
   tripChildren: DriveFile[],
   dayFolders: DriveFile[],
   dayFilesMap: Map<string, DriveFile[]>
 ): MediaRef | null {
-  const normalized = coverName.trim().replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
-  if (!normalized) return null;
-  const basename = normalized.includes('/') ? normalized.split('/').pop() || normalized : normalized;
+  const parsed = parseCoverTarget(coverName);
+  if (!parsed) return null;
+  const { normalized, basename } = parsed;
 
   const directMatch = tripChildren.find(
     (f) => !isFolder(f) && isMediaFile(f) && f.name.trim().toLowerCase() === basename
@@ -363,21 +414,112 @@ function resolveTripCoverByName(
   return null;
 }
 
-async function buildTrips(drive: DriveClient, rootFolderId: string): Promise<CachedTripEntry[]> {
-  const tripFolders = (await drive.listChildren(rootFolderId, true)).sort((a, b) =>
-    compareHuNatural(b.name, a.name)
-  );
+function matchCoverFromNamedResults(
+  coverName: string,
+  dayFolders: DriveFile[],
+  namedFiles: DriveFile[]
+): MediaRef | null {
+  const parsed = parseCoverTarget(coverName);
+  if (!parsed || dayFolders.length === 0 || namedFiles.length === 0) return null;
+  const { normalized, basename } = parsed;
+
+  const folderById = new Map<string, DriveFile>();
+  for (const df of dayFolders) {
+    folderById.set(df.id, df);
+  }
+
+  if (normalized.includes('/')) {
+    for (const f of namedFiles) {
+      if (!isMediaFile(f) || f.name.trim().toLowerCase() !== basename) continue;
+      for (const pid of f.parents || []) {
+        const folder = folderById.get(pid);
+        if (folder && `${folder.name.trim().toLowerCase()}/${basename}` === normalized) {
+          return { id: f.id, v: mediaVersion(f) };
+        }
+      }
+    }
+  }
+
+  for (const f of namedFiles) {
+    if (!isMediaFile(f) || f.name.trim().toLowerCase() !== basename) continue;
+    for (const pid of f.parents || []) {
+      if (folderById.has(pid)) {
+        return { id: f.id, v: mediaVersion(f) };
+      }
+    }
+  }
+
+  return null;
+}
+
+async function buildTrips(
+  drive: DriveClient,
+  db: D1Database,
+  rootFolderId: string
+): Promise<CachedTripEntry[]> {
+  const [tripFoldersRaw, cachedMetaMap] = await Promise.all([
+    drive.listChildren(rootFolderId, true),
+    getCachedTripMetaMap(db),
+  ]);
+  const tripFolders = tripFoldersRaw.sort((a, b) => compareHuNatural(b.name, a.name));
   if (tripFolders.length === 0) return [];
 
-  // 1 batched Drive call for all trip folders' direct children
+  // Batched Drive call(s) for all trip folders' direct children (40 trips per call -> 3 calls for 100 trips)
   const tripChildrenMap = await drive.listChildrenOfParents(tripFolders.map((f) => f.id));
 
-  const tripMetas = await Promise.all(
-    tripFolders.map((folder) => readTripMeta(drive, tripChildrenMap.get(folder.id) || []))
-  );
+  // Resolve trip metadata: hit D1 cache for unchanged docs, fetch at most MAX_FRESH_META_FETCHES per request
+  const tripMetas: ParsedTripMeta[] = new Array(tripFolders.length).fill(EMPTY_TRIP_META);
+  const toFetch: Array<{ index: number; tripId: string; txtFile: DriveFile; modTime: string }> = [];
 
-  // Collect all day folder IDs needed for subfolder cover lookup or fallback cover
-  const neededDayFolderIds: string[] = [];
+  for (let i = 0; i < tripFolders.length; i++) {
+    const folder = tripFolders[i];
+    const children = tripChildrenMap.get(folder.id) || [];
+    const txtFile = children.find((f) => !isFolder(f) && isTextPostFile(f));
+    if (!txtFile) continue;
+
+    const modTime = txtFile.modifiedTime || txtFile.md5Checksum || '1';
+    const cached = cachedMetaMap.get(folder.id);
+    if (cached && cached.metaFileId === txtFile.id && cached.metaModifiedTime === modTime) {
+      tripMetas[i] = tripMetaFromCacheRow(cached);
+    } else if (toFetch.length < MAX_FRESH_META_FETCHES) {
+      toFetch.push({ index: i, tripId: folder.id, txtFile, modTime });
+    } else if (cached) {
+      tripMetas[i] = tripMetaFromCacheRow(cached);
+    }
+  }
+
+  if (toFetch.length > 0) {
+    const rowsToSave: CachedTripMetaRow[] = [];
+    await Promise.all(
+      toFetch.map(async ({ index, tripId, txtFile, modTime }) => {
+        try {
+          const raw = await drive.getFileText(txtFile);
+          const parsed = parseTripText(raw);
+          tripMetas[index] = parsed;
+          rowsToSave.push({
+            tripId,
+            metaFileId: txtFile.id,
+            metaModifiedTime: modTime,
+            title: parsed.title,
+            date: parsed.date,
+            passengers: parsed.passengers,
+            coverName: parsed.cover,
+            isPastTrip: parsed.isPastTrip,
+          });
+        } catch {
+          // Keep EMPTY_TRIP_META fallback
+        }
+      })
+    );
+    if (rowsToSave.length > 0) {
+      await upsertCachedTripMeta(db, rowsToSave);
+    }
+  }
+
+  // Collect custom `Borító:` basenames (for fast `name = '...'` Drive lookup) & fallback first-day IDs
+  const coverBasenamesToFind: string[] = [];
+  const fallbackFirstDayIds: string[] = [];
+
   const prepared = tripFolders.map((folder, i) => {
     const children = tripChildrenMap.get(folder.id) || [];
     const dayFolders = children
@@ -388,36 +530,41 @@ async function buildTrips(drive: DriveClient, rootFolderId: string): Promise<Cac
 
     let directCover: MediaRef | null = null;
     if (tripMeta.cover) {
-      directCover = resolveTripCoverByName(tripMeta.cover, children, [], new Map());
-      if (!directCover) {
-        for (const df of dayFolders) {
-          neededDayFolderIds.push(df.id);
+      directCover = matchCoverInFiles(tripMeta.cover, children, [], new Map());
+      if (!directCover && dayFolders.length > 0) {
+        const parsed = parseCoverTarget(tripMeta.cover);
+        if (parsed) {
+          coverBasenamesToFind.push(parsed.basename);
         }
       }
     }
     if (!directCover && !explicitCover && dayFolders.length > 0) {
-      neededDayFolderIds.push(dayFolders[0].id);
+      fallbackFirstDayIds.push(dayFolders[0].id);
     }
 
     return { folder, children, dayFolders, tripMeta, explicitCover, directCover };
   });
 
-  // 1 batched Drive call for all needed day subfolders across all trips
-  const dayFilesMap =
-    neededDayFolderIds.length > 0
-      ? await drive.listChildrenOfParents(neededDayFolderIds, { excludeFolders: true })
-      : new Map<string, DriveFile[]>();
+  // Run `name = '...'` cover lookup (1-4 calls for 100 trips) & fallback first-day listing in parallel
+  const [namedCoverFiles, firstDayFilesMap] = await Promise.all([
+    coverBasenamesToFind.length > 0
+      ? drive.findFilesByNames(coverBasenamesToFind)
+      : Promise.resolve([] as DriveFile[]),
+    fallbackFirstDayIds.length > 0
+      ? drive.listChildrenOfParents(fallbackFirstDayIds, { excludeFolders: true })
+      : Promise.resolve(new Map<string, DriveFile[]>()),
+  ]);
 
-  return prepared.map(({ folder, children, dayFolders, tripMeta, explicitCover, directCover }) => {
+  return prepared.map(({ folder, dayFolders, tripMeta, explicitCover, directCover }) => {
     let cover: MediaRef | null = directCover;
     if (!cover && tripMeta.cover) {
-      cover = resolveTripCoverByName(tripMeta.cover, children, dayFolders, dayFilesMap);
+      cover = matchCoverFromNamedResults(tripMeta.cover, dayFolders, namedCoverFiles);
     }
     if (!cover && explicitCover) {
       cover = { id: explicitCover.id, v: mediaVersion(explicitCover) };
     }
     if (!cover && dayFolders.length > 0) {
-      const firstFiles = dayFilesMap.get(dayFolders[0].id) || [];
+      const firstFiles = firstDayFilesMap.get(dayFolders[0].id) || [];
       const mediaFiles = sortPhotos(firstFiles.filter((f) => !isFolder(f) && isMediaFile(f)));
       const imageFiles = mediaFiles.filter(isImageFile);
       cover = resolveDayCover(null, imageFiles.length > 0 ? imageFiles : mediaFiles);
@@ -436,8 +583,26 @@ async function buildTrips(drive: DriveClient, rootFolderId: string): Promise<Cac
   });
 }
 
+async function getVerifiedTripFolder(
+  drive: DriveClient,
+  rootFolderId: string,
+  tripId: string
+): Promise<DriveFile | null> {
+  try {
+    const meta = await drive.getFileMeta(tripId);
+    if (!isFolder(meta)) return null;
+    if (meta.parents && meta.parents.includes(rootFolderId)) {
+      return meta;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 async function buildTripDetail(
   drive: DriveClient,
+  db: D1Database,
   rootFolderId: string,
   tripId: string
 ): Promise<{
@@ -449,56 +614,112 @@ async function buildTripDetail(
   cover: MediaRef | null;
   days: DaySummary[];
 } | null> {
-  const rootFolders = await drive.listChildren(rootFolderId, true);
-  const tripFolder = rootFolders.find((f) => f.id === tripId);
+  const [tripFolder, cachedTripMetaMap] = await Promise.all([
+    getVerifiedTripFolder(drive, rootFolderId, tripId),
+    getCachedTripMetaMap(db),
+  ]);
   if (!tripFolder) return null;
 
   const children = await drive.listChildren(tripFolder.id, false);
-  const tripMeta = await readTripMeta(drive, children);
+  const tripMeta = await readTripMetaCached(drive, db, tripFolder.id, children, cachedTripMetaMap);
   const explicitCover = children.find((f) => !isFolder(f) && isCoverImage(f));
   const dayFolders = children
     .filter(isFolder)
     .sort((a, b) => compareHuNatural(a.name, b.name));
 
-  // 1 batched Drive call for all day subfolders in this trip
-  const dayFilesMap = await drive.listChildrenOfParents(
-    dayFolders.map((df) => df.id),
-    { excludeFolders: true }
-  );
+  // 1 batched Drive call for all day subfolders in this trip + 1 D1 query for cached day metadata
+  const dayIds = dayFolders.map((df) => df.id);
+  const [dayFilesMap, cachedDayMetaMap] = await Promise.all([
+    drive.listChildrenOfParents(dayIds, { excludeFolders: true }),
+    getCachedDayMetaMap(db, dayIds),
+  ]);
 
-  const days = await Promise.all(
-    dayFolders.map(async (df) => {
-      const files = dayFilesMap.get(df.id) || [];
-      const txtFile = files.find((f) => !isFolder(f) && isTextPostFile(f));
-      const mediaFiles = sortPhotos(files.filter((f) => !isFolder(f) && isMediaFile(f)));
-      const imageFiles = mediaFiles.filter(isImageFile);
+  const toFetchDays: Array<{ index: number; dayId: string; txtFile: DriveFile; modTime: string }> =
+    [];
+  const dayMetaResolved: Array<{
+    title: string | null;
+    date: string | null;
+    coverName: string | null;
+  }> = new Array(dayFolders.length).fill(null).map(() => ({
+    title: null,
+    date: null,
+    coverName: null,
+  }));
 
-      let title = df.name;
-      let date: string | null = null;
-      let coverName: string | null = null;
+  for (let i = 0; i < dayFolders.length; i++) {
+    const df = dayFolders[i];
+    const files = dayFilesMap.get(df.id) || [];
+    const txtFile = files.find((f) => !isFolder(f) && isTextPostFile(f));
+    if (!txtFile) continue;
 
-      if (txtFile) {
-        const raw = await drive.getFileText(txtFile);
-        const parsed = parseDayText(raw);
-        if (parsed.title) title = parsed.title;
-        date = parsed.date;
-        coverName = parsed.cover;
-      }
-
-      return {
-        id: df.id,
-        folderName: df.name,
-        title,
-        date,
-        photoCount: mediaFiles.length,
-        cover: resolveDayCover(coverName, imageFiles.length > 0 ? imageFiles : mediaFiles),
+    const modTime = txtFile.modifiedTime || txtFile.md5Checksum || '1';
+    const cached = cachedDayMetaMap.get(df.id);
+    if (cached && cached.txtFileId === txtFile.id && cached.txtModifiedTime === modTime) {
+      dayMetaResolved[i] = {
+        title: cached.title,
+        date: cached.date,
+        coverName: cached.coverName,
       };
-    })
-  );
+    } else if (toFetchDays.length < MAX_FRESH_META_FETCHES) {
+      toFetchDays.push({ index: i, dayId: df.id, txtFile, modTime });
+    } else if (cached) {
+      dayMetaResolved[i] = {
+        title: cached.title,
+        date: cached.date,
+        coverName: cached.coverName,
+      };
+    }
+  }
+
+  if (toFetchDays.length > 0) {
+    const rowsToSave: CachedDayMetaRow[] = [];
+    await Promise.all(
+      toFetchDays.map(async ({ index, dayId, txtFile, modTime }) => {
+        try {
+          const raw = await drive.getFileText(txtFile);
+          const parsed = parseDayText(raw);
+          dayMetaResolved[index] = {
+            title: parsed.title,
+            date: parsed.date,
+            coverName: parsed.cover,
+          };
+          rowsToSave.push({
+            dayId,
+            txtFileId: txtFile.id,
+            txtModifiedTime: modTime,
+            title: parsed.title,
+            date: parsed.date,
+            coverName: parsed.cover,
+          });
+        } catch {
+          // Keep folder name fallback
+        }
+      })
+    );
+    if (rowsToSave.length > 0) {
+      await upsertCachedDayMeta(db, rowsToSave);
+    }
+  }
+
+  const days: DaySummary[] = dayFolders.map((df, i) => {
+    const files = dayFilesMap.get(df.id) || [];
+    const mediaFiles = sortPhotos(files.filter((f) => !isFolder(f) && isMediaFile(f)));
+    const imageFiles = mediaFiles.filter(isImageFile);
+    const meta = dayMetaResolved[i];
+
+    return {
+      id: df.id,
+      folderName: df.name,
+      title: meta.title || df.name,
+      date: meta.date,
+      photoCount: mediaFiles.length,
+      cover: resolveDayCover(meta.coverName, imageFiles.length > 0 ? imageFiles : mediaFiles),
+    };
+  });
 
   let cover: MediaRef | null = null;
   if (tripMeta.cover) {
-    cover = resolveTripCoverByName(tripMeta.cover, children, dayFolders, dayFilesMap);
+    cover = matchCoverInFiles(tripMeta.cover, children, dayFolders, dayFilesMap);
   }
   if (!cover && explicitCover) {
     cover = { id: explicitCover.id, v: mediaVersion(explicitCover) };
@@ -520,16 +741,19 @@ async function buildTripDetail(
 
 async function buildDayDetail(
   drive: DriveClient,
+  db: D1Database,
   rootFolderId: string,
   tripId: string,
   dayId: string
 ): Promise<DayDetail | null> {
-  const rootFolders = await drive.listChildren(rootFolderId, true);
-  const tripFolder = rootFolders.find((f) => f.id === tripId);
+  const [tripFolder, cachedTripMetaMap] = await Promise.all([
+    getVerifiedTripFolder(drive, rootFolderId, tripId),
+    getCachedTripMetaMap(db),
+  ]);
   if (!tripFolder) return null;
 
   const tripChildren = await drive.listChildren(tripFolder.id, false);
-  const tripMeta = await readTripMeta(drive, tripChildren);
+  const tripMeta = await readTripMetaCached(drive, db, tripFolder.id, tripChildren, cachedTripMetaMap);
   const dayFolders = tripChildren
     .filter(isFolder)
     .sort((a, b) => compareHuNatural(a.name, b.name));
@@ -678,7 +902,7 @@ async function executeDayPublish(
     DATA_CACHE_TTL_SECONDS,
     bypassCache,
     ctx,
-    () => buildDayDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId, dayId)
+    () => buildDayDetail(drive, db, env.DRIVE_ROOT_FOLDER_ID, tripId, dayId)
   );
   if (!day) {
     return { status: 404, error: 'A nap nem található.' };
@@ -1445,11 +1669,11 @@ export default {
                     const drive = await createDriveClient(env);
                     if (!resolvedTripId) {
                       const cachedTrips = await withEdgeCache(
-                        `trips-v2/${env.DRIVE_ROOT_FOLDER_ID}`,
+                        `trips-v3/${env.DRIVE_ROOT_FOLDER_ID}`,
                         DATA_CACHE_TTL_SECONDS,
                         false,
                         ctx,
-                        () => buildTrips(drive, env.DRIVE_ROOT_FOLDER_ID)
+                        () => buildTrips(drive, db, env.DRIVE_ROOT_FOLDER_ID)
                       );
                       for (const t of cachedTrips) {
                         const found = t.days.find((d) => d.id === dayId);
@@ -1463,11 +1687,11 @@ export default {
                     }
                     if (resolvedTripId) {
                       const detail = await withEdgeCache(
-                        `day/${env.DRIVE_ROOT_FOLDER_ID}/${resolvedTripId}/${dayId}`,
+                        `day-v2/${env.DRIVE_ROOT_FOLDER_ID}/${resolvedTripId}/${dayId}`,
                         DATA_CACHE_TTL_SECONDS,
                         false,
                         ctx,
-                        () => buildDayDetail(drive, env.DRIVE_ROOT_FOLDER_ID, resolvedTripId, dayId)
+                        () => buildDayDetail(drive, db, env.DRIVE_ROOT_FOLDER_ID, resolvedTripId, dayId)
                       );
                       if (detail) {
                         tripTitle = detail.tripTitle;
@@ -1682,13 +1906,16 @@ export default {
         const [rawComments, cachedTrips] = await Promise.all([
           getUserComments(db, authUser.id),
           withEdgeCache(
-            `trips-v2/${env.DRIVE_ROOT_FOLDER_ID}`,
+            `trips-v3/${env.DRIVE_ROOT_FOLDER_ID}`,
             DATA_CACHE_TTL_SECONDS,
             bypassCache,
             ctx,
-            () => buildTrips(drive, env.DRIVE_ROOT_FOLDER_ID)
+            () => buildTrips(drive, db, env.DRIVE_ROOT_FOLDER_ID)
           ),
         ]);
+
+        const commentedDayIds = Array.from(new Set(rawComments.map((c) => c.dayId)));
+        const cachedDayMeta = await getCachedDayMetaMap(db, commentedDayIds);
 
         const dayLookup = new Map<
           string,
@@ -1699,37 +1926,10 @@ export default {
             dayLookup.set(d.id, {
               tripId: t.id,
               tripTitle: t.title,
-              dayTitle: d.folderName,
+              dayTitle: cachedDayMeta.get(d.id)?.title || d.folderName,
             });
           }
         }
-
-        // Enrich with parsed day titles for trips referenced by the user's comments
-        const relevantTripIds = new Set<string>();
-        for (const c of rawComments) {
-          const info = dayLookup.get(c.dayId);
-          if (info) relevantTripIds.add(info.tripId);
-        }
-
-        await Promise.all(
-          Array.from(relevantTripIds).map(async (tripId) => {
-            const detail = await withEdgeCache(
-              `trip/${env.DRIVE_ROOT_FOLDER_ID}/${tripId}`,
-              DATA_CACHE_TTL_SECONDS,
-              bypassCache,
-              ctx,
-              () => buildTripDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId)
-            );
-            if (!detail) return;
-            for (const d of detail.days) {
-              dayLookup.set(d.id, {
-                tripId: detail.id,
-                tripTitle: detail.title,
-                dayTitle: d.title,
-              });
-            }
-          })
-        );
 
         const comments: UserCommentItem[] = rawComments.map((c) => {
           const loc = dayLookup.get(c.dayId);
@@ -1757,7 +1957,7 @@ export default {
             DATA_CACHE_TTL_SECONDS,
             bypassCache,
             ctx,
-            () => buildTrips(drive, env.DRIVE_ROOT_FOLDER_ID)
+            () => buildTrips(drive, db, env.DRIVE_ROOT_FOLDER_ID)
           ),
           authUser.isAdmin ? Promise.resolve(new Set<string>()) : getUserSeenDayIds(db, authUser.id),
         ]);
@@ -1783,7 +1983,7 @@ export default {
             DATA_CACHE_TTL_SECONDS,
             bypassCache,
             ctx,
-            () => buildTripDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId)
+            () => buildTripDetail(drive, db, env.DRIVE_ROOT_FOLDER_ID, tripId)
           ),
           authUser.isAdmin ? Promise.resolve(new Set<string>()) : getUserSeenDayIds(db, authUser.id),
         ]);
@@ -1812,7 +2012,7 @@ export default {
           DATA_CACHE_TTL_SECONDS,
           bypassCache,
           ctx,
-          () => buildDayDetail(drive, env.DRIVE_ROOT_FOLDER_ID, tripId, dayId)
+          () => buildDayDetail(drive, db, env.DRIVE_ROOT_FOLDER_ID, tripId, dayId)
         );
         if (!day) {
           return jsonResponse({ error: 'A nap nem található.' }, request, env, 404);

@@ -86,3 +86,25 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions(user_id);
+
+CREATE TABLE IF NOT EXISTS drive_trip_meta_cache (
+  trip_id TEXT PRIMARY KEY,
+  meta_file_id TEXT NOT NULL,
+  meta_modified_time TEXT NOT NULL,
+  title TEXT,
+  date TEXT,
+  passengers TEXT,
+  cover_name TEXT,
+  is_past_trip INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drive_day_meta_cache (
+  day_id TEXT PRIMARY KEY,
+  txt_file_id TEXT NOT NULL,
+  txt_modified_time TEXT NOT NULL,
+  title TEXT,
+  date TEXT,
+  cover_name TEXT,
+  updated_at TEXT NOT NULL
+);
