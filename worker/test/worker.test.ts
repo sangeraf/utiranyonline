@@ -438,3 +438,28 @@ test('password hashing, verification, and account validators', async () => {
   assert.ok(resetEmail.html.includes(resetUrl));
   assert.ok(resetEmail.text.includes('Ez egy automatikus email. Értesítések kezelése:'));
 });
+
+test('parseDayText parses standalone img: lines into inline media blocks', () => {
+  const input = `
+# Római séta
+
+Első bekezdés.
+
+img: my_image_1.jpg; my_image_2.jpg; clip.mp4;
+
+Második bekezdés.
+img: solo.png
+`;
+  const parsed = parseDayText(input);
+  assert.equal(parsed.title, 'Római séta');
+  assert.match(
+    parsed.html,
+    /<div class="inline-media-block" data-media-names="my_image_1\.jpg;my_image_2\.jpg;clip\.mp4"><\/div>/
+  );
+  assert.match(
+    parsed.html,
+    /<div class="inline-media-block" data-media-names="solo\.png"><\/div>/
+  );
+  assert.ok(parsed.html.includes('<p>Első bekezdés.</p>'));
+  assert.ok(parsed.html.includes('<p>Második bekezdés.</p>'));
+});

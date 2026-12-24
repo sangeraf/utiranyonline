@@ -36,6 +36,7 @@ const META_COVER_RE = /^(?:cover|borító|borito)\s*:\s*(.*)$/i;
 const UNORDERED_ITEM_RE = /^(?:[-*•])\s+(.*)$/;
 const ORDERED_ITEM_RE = /^\d+\.\s+(.*)$/;
 const VIDEO_PREFIX_RE = /^(?:video|videó|youtube)\s*:\s*(.+)$/i;
+const INLINE_MEDIA_RE = /^img\s*:\s*(.+)$/i;
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 /**
@@ -184,6 +185,23 @@ export function parseDayText(input: string): ParsedDayPost {
       }
       listItems.push(olMatch[1].trim());
       continue;
+    }
+
+    // Standalone `img: file1.jpg; file2.mp4` inline Drive media block
+    const inlineMediaMatch = trimmed.match(INLINE_MEDIA_RE);
+    if (inlineMediaMatch) {
+      const names = inlineMediaMatch[1]
+        .split(';')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (names.length > 0) {
+        flushParagraph();
+        flushList();
+        htmlParts.push(
+          `<div class="inline-media-block" data-media-names="${escapeHtml(names.join(';'))}"></div>`
+        );
+        continue;
+      }
     }
 
     // Standalone YouTube URL or `video: <youtube-url>`

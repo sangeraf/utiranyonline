@@ -358,55 +358,109 @@ function formatVideoDuration(durationMs?: number | null): string | null {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+function renderPhotoCardHtml(photo: DayDetail['photos'][number], lightboxIdx: number): string {
+  const isVideo = photo.type === 'video';
+  const isPortrait =
+    photo.width !== null && photo.height !== null && photo.height > photo.width;
+  const duration = isVideo ? formatVideoDuration(photo.durationMs) : null;
+  return `
+    <figure class="photo-card${isVideo ? ' is-video' : ''}${isPortrait ? ' is-portrait' : ''}" data-photo-idx="${lightboxIdx}">
+      <div class="photo-thumb-wrap">
+        <img
+          src="${escapeHtml(mediaUrl({ id: photo.id, v: photo.v }, 'thumb'))}"
+          alt="${escapeHtml(photo.caption || photo.name)}"
+          loading="lazy"
+        />
+        ${
+          isVideo
+            ? `<span class="video-play-badge" aria-hidden="true">&#9654;</span>${
+                duration
+                  ? `<span class="video-duration-badge">${escapeHtml(duration)}</span>`
+                  : ''
+              }`
+            : ''
+        }
+      </div>
+      ${
+        photo.caption
+          ? `<figcaption class="photo-caption">${escapeHtml(photo.caption)}</figcaption>`
+          : ''
+      }
+    </figure>
+  `;
+}
+
 function renderDayView(day: DayDetail, highlightCommentId?: number): void {
-  const videoCount = day.photos.filter((p) => p.type === 'video').length;
-  const photoCount = day.photos.length - videoCount;
+  const photoByName = new Map<string, DayDetail['photos'][number]>();
+  for (const photo of day.photos) {
+    photoByName.set(photo.name.trim().toLowerCase(), photo);
+  }
+
+  const inlinePhotoIds = new Set<string>();
+  const lightboxPhotos: DayDetail['photos'] = [];
+  const lightboxIndexById = new Map<string, number>();
+
+  const getLightboxIndex = (photo: DayDetail['photos'][number]): number => {
+    const existing = lightboxIndexById.get(photo.id);
+    if (existing !== undefined) return existing;
+    const idx = lightboxPhotos.length;
+    lightboxPhotos.push(photo);
+    lightboxIndexById.set(photo.id, idx);
+    return idx;
+  };
+
+  const articleTemp = document.createElement('div');
+  articleTemp.innerHTML =
+    day.html || '<p><em>Ehhez a naphoz még nincs szöveges bejegyzés.</em></p>';
+
+  articleTemp.querySelectorAll<HTMLElement>('.inline-media-block').forEach((block) => {
+    const rawNames = (block.dataset.mediaNames || '')
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const matched: DayDetail['photos'] = [];
+    for (const name of rawNames) {
+      const photo = photoByName.get(name.toLowerCase());
+      if (photo) {
+        matched.push(photo);
+        inlinePhotoIds.add(photo.id);
+      }
+    }
+    if (matched.length === 0) {
+      block.remove();
+      return;
+    }
+    const grid = document.createElement('div');
+    grid.className = 'photo-grid inline-photo-grid';
+    grid.innerHTML = matched
+      .map((photo) => renderPhotoCardHtml(photo, getLightboxIndex(photo)))
+      .join('');
+    block.replaceWith(grid);
+  });
+
+  const remainingPhotos = day.photos.filter((p) => !inlinePhotoIds.has(p.id));
+  for (const photo of remainingPhotos) {
+    getLightboxIndex(photo);
+  }
+
+  const videoCount = remainingPhotos.filter((p) => p.type === 'video').length;
+  const photoCount = remainingPhotos.length - videoCount;
   const galleryLabel =
     videoCount > 0 && photoCount > 0
-      ? `Fotók és videók (${day.photos.length})`
+      ? `Fotók és videók (${remainingPhotos.length})`
       : videoCount > 0
         ? `Videók (${videoCount})`
         : `Fotók (${photoCount})`;
 
   const galleryHtml =
-    day.photos.length === 0
+    remainingPhotos.length === 0
       ? ''
       : `
         <section class="gallery-section">
           <h2 class="gallery-heading">${galleryLabel}</h2>
           <div class="photo-grid">
-            ${day.photos
-              .map((photo, idx) => {
-                const isVideo = photo.type === 'video';
-                const isPortrait =
-                  photo.width !== null && photo.height !== null && photo.height > photo.width;
-                const duration = isVideo ? formatVideoDuration(photo.durationMs) : null;
-                return `
-                  <figure class="photo-card${isVideo ? ' is-video' : ''}${isPortrait ? ' is-portrait' : ''}" data-photo-idx="${idx}">
-                    <div class="photo-thumb-wrap">
-                      <img
-                        src="${escapeHtml(mediaUrl({ id: photo.id, v: photo.v }, 'thumb'))}"
-                        alt="${escapeHtml(photo.caption || photo.name)}"
-                        loading="lazy"
-                      />
-                      ${
-                        isVideo
-                          ? `<span class="video-play-badge" aria-hidden="true">&#9654;</span>${
-                              duration
-                                ? `<span class="video-duration-badge">${escapeHtml(duration)}</span>`
-                                : ''
-                            }`
-                          : ''
-                      }
-                    </div>
-                    ${
-                      photo.caption
-                        ? `<figcaption class="photo-caption">${escapeHtml(photo.caption)}</figcaption>`
-                        : ''
-                    }
-                  </figure>
-                `;
-              })
+            ${remainingPhotos
+              .map((photo) => renderPhotoCardHtml(photo, getLightboxIndex(photo)))
               .join('')}
           </div>
         </section>
@@ -454,7 +508,7 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
         ${day.date ? `<p class="article-date">${escapeHtml(day.date)}</p>` : ''}
       </header>
       <div class="article-content">
-        ${day.html || '<p><em>Ehhez a naphoz még nincs szöveges bejegyzés.</em></p>'}
+        ${articleTemp.innerHTML}
       </div>
       ${galleryHtml}
       <section class="social-section" id="day-social-root"></section>
@@ -465,7 +519,7 @@ function renderDayView(day: DayDetail, highlightCommentId?: number): void {
   container.querySelectorAll<HTMLElement>('.photo-card').forEach((card) => {
     card.addEventListener('click', () => {
       const idx = Number(card.dataset.photoIdx || 0);
-      lightbox.open(day.photos, idx);
+      lightbox.open(lightboxPhotos, idx);
     });
     const thumbImg = card.querySelector('img');
     if (thumbImg) {
