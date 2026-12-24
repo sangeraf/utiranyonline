@@ -318,13 +318,12 @@ async function readTripMeta(drive: DriveClient, tripChildren: DriveFile[]): Prom
   }
 }
 
-async function resolveTripCoverByName(
-  drive: DriveClient,
+function resolveTripCoverByName(
   coverName: string,
   tripChildren: DriveFile[],
   dayFolders: DriveFile[],
-  prefetchedDayFiles?: Map<string, DriveFile[]>
-): Promise<MediaRef | null> {
+  dayFilesMap: Map<string, DriveFile[]>
+): MediaRef | null {
   const normalized = coverName.trim().replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
   if (!normalized) return null;
   const basename = normalized.includes('/') ? normalized.split('/').pop() || normalized : normalized;
@@ -338,15 +337,9 @@ async function resolveTripCoverByName(
 
   if (dayFolders.length === 0) return null;
 
-  const folderEntries = await Promise.all(
-    dayFolders.map(async (df) => ({
-      folder: df,
-      files: prefetchedDayFiles?.get(df.id) ?? (await drive.listChildren(df.id, false)),
-    }))
-  );
-
   if (normalized.includes('/')) {
-    for (const { folder, files } of folderEntries) {
+    for (const folder of dayFolders) {
+      const files = dayFilesMap.get(folder.id) || [];
       const folderPrefix = `${folder.name.trim().toLowerCase()}/`;
       for (const f of files) {
         if (isFolder(f) || !isMediaFile(f)) continue;
@@ -357,7 +350,8 @@ async function resolveTripCoverByName(
     }
   }
 
-  for (const { files } of folderEntries) {
+  for (const folder of dayFolders) {
+    const files = dayFilesMap.get(folder.id) || [];
     const match = files.find(
       (f) => !isFolder(f) && isMediaFile(f) && f.name.trim().toLowerCase() === basename
     );
@@ -373,42 +367,73 @@ async function buildTrips(drive: DriveClient, rootFolderId: string): Promise<Cac
   const tripFolders = (await drive.listChildren(rootFolderId, true)).sort((a, b) =>
     compareHuNatural(b.name, a.name)
   );
+  if (tripFolders.length === 0) return [];
 
-  const trips = await Promise.all(
-    tripFolders.map(async (folder): Promise<CachedTripEntry> => {
-      const children = await drive.listChildren(folder.id, false);
-      const dayFolders = children
-        .filter(isFolder)
-        .sort((a, b) => compareHuNatural(a.name, b.name));
-      const tripMeta = await readTripMeta(drive, children);
-      const explicitCover = children.find((f) => !isFolder(f) && isCoverImage(f));
+  // 1 batched Drive call for all trip folders' direct children
+  const tripChildrenMap = await drive.listChildrenOfParents(tripFolders.map((f) => f.id));
 
-      let cover: MediaRef | null = null;
-      if (tripMeta.cover) {
-        cover = await resolveTripCoverByName(drive, tripMeta.cover, children, dayFolders);
-      }
-      if (!cover && explicitCover) {
-        cover = { id: explicitCover.id, v: mediaVersion(explicitCover) };
-      }
-      if (!cover && dayFolders.length > 0) {
-        const firstDay = await buildDaySummary(drive, dayFolders[0]);
-        cover = firstDay.cover;
-      }
-
-      return {
-        id: folder.id,
-        title: tripMeta.title || folder.name,
-        date: tripMeta.date,
-        passengers: tripMeta.passengers,
-        isPastTrip: tripMeta.isPastTrip,
-        dayCount: dayFolders.length,
-        cover,
-        days: dayFolders.map((d) => ({ id: d.id, folderName: d.name })),
-      };
-    })
+  const tripMetas = await Promise.all(
+    tripFolders.map((folder) => readTripMeta(drive, tripChildrenMap.get(folder.id) || []))
   );
 
-  return trips;
+  // Collect all day folder IDs needed for subfolder cover lookup or fallback cover
+  const neededDayFolderIds: string[] = [];
+  const prepared = tripFolders.map((folder, i) => {
+    const children = tripChildrenMap.get(folder.id) || [];
+    const dayFolders = children
+      .filter(isFolder)
+      .sort((a, b) => compareHuNatural(a.name, b.name));
+    const tripMeta = tripMetas[i];
+    const explicitCover = children.find((f) => !isFolder(f) && isCoverImage(f));
+
+    let directCover: MediaRef | null = null;
+    if (tripMeta.cover) {
+      directCover = resolveTripCoverByName(tripMeta.cover, children, [], new Map());
+      if (!directCover) {
+        for (const df of dayFolders) {
+          neededDayFolderIds.push(df.id);
+        }
+      }
+    }
+    if (!directCover && !explicitCover && dayFolders.length > 0) {
+      neededDayFolderIds.push(dayFolders[0].id);
+    }
+
+    return { folder, children, dayFolders, tripMeta, explicitCover, directCover };
+  });
+
+  // 1 batched Drive call for all needed day subfolders across all trips
+  const dayFilesMap =
+    neededDayFolderIds.length > 0
+      ? await drive.listChildrenOfParents(neededDayFolderIds, { excludeFolders: true })
+      : new Map<string, DriveFile[]>();
+
+  return prepared.map(({ folder, children, dayFolders, tripMeta, explicitCover, directCover }) => {
+    let cover: MediaRef | null = directCover;
+    if (!cover && tripMeta.cover) {
+      cover = resolveTripCoverByName(tripMeta.cover, children, dayFolders, dayFilesMap);
+    }
+    if (!cover && explicitCover) {
+      cover = { id: explicitCover.id, v: mediaVersion(explicitCover) };
+    }
+    if (!cover && dayFolders.length > 0) {
+      const firstFiles = dayFilesMap.get(dayFolders[0].id) || [];
+      const mediaFiles = sortPhotos(firstFiles.filter((f) => !isFolder(f) && isMediaFile(f)));
+      const imageFiles = mediaFiles.filter(isImageFile);
+      cover = resolveDayCover(null, imageFiles.length > 0 ? imageFiles : mediaFiles);
+    }
+
+    return {
+      id: folder.id,
+      title: tripMeta.title || folder.name,
+      date: tripMeta.date,
+      passengers: tripMeta.passengers,
+      isPastTrip: tripMeta.isPastTrip,
+      dayCount: dayFolders.length,
+      cover,
+      days: dayFolders.map((d) => ({ id: d.id, folderName: d.name })),
+    };
+  });
 }
 
 async function buildTripDetail(
@@ -435,11 +460,15 @@ async function buildTripDetail(
     .filter(isFolder)
     .sort((a, b) => compareHuNatural(a.name, b.name));
 
-  const dayFilesMap = new Map<string, DriveFile[]>();
+  // 1 batched Drive call for all day subfolders in this trip
+  const dayFilesMap = await drive.listChildrenOfParents(
+    dayFolders.map((df) => df.id),
+    { excludeFolders: true }
+  );
+
   const days = await Promise.all(
     dayFolders.map(async (df) => {
-      const files = await drive.listChildren(df.id, false);
-      dayFilesMap.set(df.id, files);
+      const files = dayFilesMap.get(df.id) || [];
       const txtFile = files.find((f) => !isFolder(f) && isTextPostFile(f));
       const mediaFiles = sortPhotos(files.filter((f) => !isFolder(f) && isMediaFile(f)));
       const imageFiles = mediaFiles.filter(isImageFile);
@@ -469,7 +498,7 @@ async function buildTripDetail(
 
   let cover: MediaRef | null = null;
   if (tripMeta.cover) {
-    cover = await resolveTripCoverByName(drive, tripMeta.cover, children, dayFolders, dayFilesMap);
+    cover = resolveTripCoverByName(tripMeta.cover, children, dayFolders, dayFilesMap);
   }
   if (!cover && explicitCover) {
     cover = { id: explicitCover.id, v: mediaVersion(explicitCover) };

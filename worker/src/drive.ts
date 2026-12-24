@@ -116,7 +116,7 @@ export class DriveClient {
     }
     const q = qParts.join(' and ');
     const fields =
-      'nextPageToken,files(id,name,mimeType,description,modifiedTime,md5Checksum,thumbnailLink,imageMediaMetadata(time,width,height,rotation),videoMediaMetadata(width,height,durationMillis))';
+      'nextPageToken,files(id,name,mimeType,parents,description,modifiedTime,md5Checksum,thumbnailLink,imageMediaMetadata(time,width,height,rotation),videoMediaMetadata(width,height,durationMillis))';
 
     const all: DriveFile[] = [];
     let pageToken: string | undefined;
@@ -139,6 +139,67 @@ export class DriveClient {
     } while (pageToken);
 
     return all;
+  }
+
+  /**
+   * Batch-list children of multiple parent folders in as few Drive API requests as possible,
+   * staying well under Cloudflare Workers' 50-subrequest limit.
+   */
+  async listChildrenOfParents(
+    parentIds: string[],
+    options: { onlyFolders?: boolean; excludeFolders?: boolean } = {}
+  ): Promise<Map<string, DriveFile[]>> {
+    const result = new Map<string, DriveFile[]>();
+    const uniqueIds = Array.from(new Set(parentIds.filter(Boolean)));
+    for (const id of uniqueIds) {
+      result.set(id, []);
+    }
+    if (uniqueIds.length === 0) return result;
+
+    const fields =
+      'nextPageToken,files(id,name,mimeType,parents,description,modifiedTime,md5Checksum,thumbnailLink,imageMediaMetadata(time,width,height,rotation),videoMediaMetadata(width,height,durationMillis))';
+
+    const CHUNK_SIZE = 40;
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+      const chunkSet = new Set(chunk);
+      const parentClause = chunk
+        .map((id) => `'${id.replace(/'/g, "\\'")}' in parents`)
+        .join(' or ');
+      const qParts = [`(${parentClause})`, 'trashed = false'];
+      if (options.onlyFolders) {
+        qParts.push(`mimeType = '${FOLDER_MIME}'`);
+      } else if (options.excludeFolders) {
+        qParts.push(`mimeType != '${FOLDER_MIME}'`);
+      }
+      const q = qParts.join(' and ');
+
+      let pageToken: string | undefined;
+      do {
+        const params = new URLSearchParams({
+          q,
+          fields,
+          pageSize: '1000',
+          supportsAllDrives: 'true',
+          includeItemsFromAllDrives: 'true',
+        });
+        if (pageToken) params.set('pageToken', pageToken);
+
+        const data = await this.fetchJson<{ files?: DriveFile[]; nextPageToken?: string }>(
+          `${DRIVE_API}/files?${params.toString()}`
+        );
+        for (const file of data.files || []) {
+          for (const pid of file.parents || []) {
+            if (chunkSet.has(pid)) {
+              result.get(pid)?.push(file);
+            }
+          }
+        }
+        pageToken = data.nextPageToken;
+      } while (pageToken);
+    }
+
+    return result;
   }
 
   async getFileMeta(fileId: string): Promise<DriveFile> {

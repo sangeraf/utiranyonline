@@ -124,6 +124,7 @@ export interface DriveFile {
   id: string;
   name: string;
   mimeType: string;
+  parents?: string[];
   description?: string;
   modifiedTime?: string;
   md5Checksum?: string;
